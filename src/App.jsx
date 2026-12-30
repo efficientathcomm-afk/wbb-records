@@ -184,19 +184,27 @@ export default function App() {
           />
         )}
 
-        {activePillar === 'team' && <PillarTeamSplits games={games} />}
+        {activePillar === 'team' && (
+          <PillarTeamSplits games={games} currentSeason={settings.currentSeason} />
+        )}
 
         {activePillar === 'individual' && (
           <PillarIndividual
             roster={roster}
             playerGames={playerGames}
+            currentSeason={settings.currentSeason}
             selectedPlayerKey={selectedPlayerKey}
             onSelectPlayer={setSelectedPlayerKey}
           />
         )}
 
         {activePillar === 'records' && (
-          <PillarRecordBook roster={roster} playerGames={playerGames} games={games} />
+          <PillarRecordBook
+            roster={roster}
+            playerGames={playerGames}
+            games={games}
+            currentSeason={settings.currentSeason}
+          />
         )}
       </main>
 
