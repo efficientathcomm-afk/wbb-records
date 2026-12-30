@@ -5,12 +5,14 @@ import {
   Database,
   FileUp,
   HardDrive,
+  Home,
   Search,
   Settings,
   Split,
   TrendingUp,
   Users,
 } from 'lucide-react';
+import BasketballIcon from './BasketballIcon.jsx';
 
 export const PILLARS = [
   { id: 'roster', label: 'Roster & Bios', short: '1. Roster', icon: Users },
@@ -59,34 +61,39 @@ export default function Header({
   }, [query, roster]);
 
   return (
-    <header className="bg-gc-navy text-white shadow-lg sticky top-0 z-40">
+    <header className="bg-[#083344] text-white shadow-lg sticky top-0 z-40 border-b border-[#22d3ee]/20">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* Top Row: Brand + Global Search + Sync Status */}
         <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-b border-white/10">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-gc-orange text-gc-navyDark flex items-center justify-center font-black text-sm shrink-0 shadow">
-              WBB
+          <button
+            type="button"
+            onClick={() => onSelectPillar('home')}
+            className="flex items-center gap-3 min-w-0 text-left group"
+            title="Return to Command Hub Home"
+          >
+            <div className="w-10 h-10 rounded-xl bg-[#22d3ee]/15 border border-[#22d3ee]/40 text-[#22d3ee] flex items-center justify-center shrink-0 shadow group-hover:bg-[#22d3ee] group-hover:text-[#083344] transition">
+              <BasketballIcon className="w-6 h-6" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-bold tracking-tight truncate">
+                <h1 className="text-base sm:text-lg font-bold tracking-tight truncate group-hover:text-[#a5f3fc] transition">
                   Gettysburg Women&apos;s Basketball
                 </h1>
-                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-gc-orange/20 text-gc-orange border border-gc-orange/40">
+                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-[#22d3ee]/15 text-[#22d3ee] border border-[#22d3ee]/40">
                   {currentSeason}
                 </span>
               </div>
-              <p className="text-xs text-blue-200 truncate">
+              <p className="text-xs text-[#a5f3fc]/80 truncate">
                 Command Hub &bull; {gamesCount} game{gamesCount === 1 ? '' : 's'} &bull;{' '}
                 {roster.length} player{roster.length === 1 ? '' : 's'}
               </p>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
             {/* Global Player Search */}
             <div ref={searchRef} className="relative flex-1 sm:w-64">
-              <Search className="w-4 h-4 text-blue-300 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#a5f3fc]/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={query}
@@ -96,7 +103,7 @@ export default function Header({
                   setOpen(true);
                 }}
                 placeholder="Search player..."
-                className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-gc-navyDark/80 border border-white/15 text-sm text-white placeholder:text-blue-300/70 focus:outline-none focus:ring-2 focus:ring-gc-orange"
+                className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-[#04202b]/90 border border-white/15 text-sm text-white placeholder:text-[#a5f3fc]/60 focus:outline-none focus:ring-2 focus:ring-[#22d3ee]"
               />
               {open && (
                 <div className="absolute right-0 left-0 mt-1.5 bg-white text-slate-900 rounded-lg shadow-xl border border-slate-200 overflow-hidden z-50">
@@ -115,10 +122,10 @@ export default function Header({
                               setQuery('');
                               setOpen(false);
                             }}
-                            className="w-full text-left px-3 py-2 hover:bg-blue-50 flex items-center justify-between gap-2 transition"
+                            className="w-full text-left px-3 py-2 hover:bg-cyan-50 flex items-center justify-between gap-2 transition"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="inline-flex items-center justify-center w-6 h-6 rounded bg-gc-navy text-white text-xs font-bold shrink-0">
+                              <span className="inline-flex items-center justify-center w-6 h-6 rounded bg-[#083344] text-[#22d3ee] text-xs font-bold shrink-0">
                                 {p.no || '-'}
                               </span>
                               <span className="text-sm font-medium truncate">{p.name}</span>
@@ -145,7 +152,7 @@ export default function Header({
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
                 storageSource === 'firebase'
                   ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/30'
-                  : 'bg-white/10 text-blue-100 border-white/15'
+                  : 'bg-white/10 text-[#a5f3fc] border-white/15'
               }`}
             >
               {storageSource === 'firebase' ? (
@@ -159,7 +166,7 @@ export default function Header({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-blue-100 transition"
+              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[#a5f3fc] transition"
               title="Settings & Backup"
             >
               <Settings className="w-4 h-4" />
@@ -167,8 +174,21 @@ export default function Header({
           </div>
         </div>
 
-        {/* Bottom Row: 5-Pillar Nav */}
+        {/* Bottom Row: Home + 5-Pillar Nav */}
         <nav className="flex items-center gap-1 overflow-x-auto py-2 no-scrollbar">
+          <button
+            type="button"
+            onClick={() => onSelectPillar('home')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition ${
+              activePillar === 'home'
+                ? 'bg-[#22d3ee] text-[#083344] shadow'
+                : 'text-[#a5f3fc] hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Home className="w-4 h-4 shrink-0" />
+            <span>Hub</span>
+          </button>
+
           {PILLARS.map((pillar) => {
             const Icon = pillar.icon;
             const active = activePillar === pillar.id;
@@ -179,8 +199,8 @@ export default function Header({
                 onClick={() => onSelectPillar(pillar.id)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition ${
                   active
-                    ? 'bg-gc-orange text-gc-navyDark shadow'
-                    : 'text-blue-100 hover:bg-white/10 hover:text-white'
+                    ? 'bg-[#22d3ee] text-[#083344] shadow'
+                    : 'text-[#a5f3fc] hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -188,9 +208,10 @@ export default function Header({
               </button>
             );
           })}
-          <div className="ml-auto hidden lg:flex items-center gap-1.5 text-[11px] text-blue-200/80 pl-3">
-            <Database className="w-3.5 h-3.5 text-gc-orange" />
-            <span>Phase 1 &bull; Genius &amp; Presto XML</span>
+
+          <div className="ml-auto hidden lg:flex items-center gap-1.5 text-[11px] text-[#a5f3fc]/80 pl-3">
+            <Database className="w-3.5 h-3.5 text-[#22d3ee]" />
+            <span>Genius &amp; Presto XML &bull; 13 TSV Reports</span>
           </div>
         </nav>
       </div>
