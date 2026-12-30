@@ -1,0 +1,176 @@
+import {
+  computeIndHighs,
+  computeIndLastTime,
+  computeIndSuperlatives,
+  computeIndTotals,
+  computeOverallLastTime,
+  computeRecordWhen,
+  computeStreaks,
+  computeTeamLastTime,
+  computeTeamSuperlatives,
+  computeTopRecords,
+} from './reportsEngine.js';
+
+export function buildRecordWhenTsv(games, currentSeason) {
+  return computeRecordWhen(games, currentSeason)
+    .map((r) => `${r.label}\t${r.season.text}\t${r.era.text}`)
+    .join('\n');
+}
+
+export function buildTeamSuperlativesTsv(games, currentSeason) {
+  return computeTeamSuperlatives(games, currentSeason)
+    .map((r) => `${r.label}\t${r.value}${r.detail ? `\t${r.detail}` : ''}`)
+    .join('\n');
+}
+
+export function buildTeamLastTimeTsv(games) {
+  return computeTeamLastTime(games)
+    .map((r) => `${r.label}\t${r.value}${r.detail ? ` ${r.detail}` : ''}`)
+    .join('\n');
+}
+
+export function buildIndHighsTsv(roster, playerGames, currentSeason) {
+  const blocks = computeIndHighs(roster, playerGames, currentSeason);
+  const lines = [];
+  for (const b of blocks) {
+    lines.push(b.header);
+    lines.push(b.player.pronunciation || '');
+    lines.push(b.metaLine);
+    lines.push(b.homeLine);
+    lines.push(b.player.major || '');
+    lines.push(`\t${currentSeason}\tCareer`);
+    for (const r of b.rows) {
+      lines.push(`${r.category}\t${r.season}\t${r.career}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildIndTotalsTsv(roster, playerGames, currentSeason, scope = 'season') {
+  const sections = computeIndTotals(roster, playerGames, currentSeason, scope);
+  const lines = [];
+  for (const s of sections) {
+    lines.push(s.header);
+    for (const r of s.rows) {
+      lines.push(`${r.label}\t${r.value}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildIndSuperlativesTsv(roster, playerGames, currentSeason) {
+  const sections = computeIndSuperlatives(roster, playerGames, currentSeason);
+  const lines = [];
+  for (const s of sections) {
+    lines.push(`${s.header}\t${currentSeason}\tCareer`);
+    for (const r of s.rows) {
+      lines.push(`${r.label}\t${r.season}\t${r.career}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildIndLastTimeTsv(roster, playerGames) {
+  const sections = computeIndLastTime(roster, playerGames);
+  const lines = [];
+  for (const s of sections) {
+    lines.push(s.header);
+    for (const r of s.rows) {
+      lines.push(`${r.label}\t${r.text}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildOverallLastTimeTsv(roster, playerGames) {
+  return computeOverallLastTime(roster, playerGames)
+    .map((r) => `${r.header}\t${r.player}\t${r.value}\t${r.detail}`)
+    .join('\n');
+}
+
+export function buildStreaksTsv(roster, playerGames, mode = 'current') {
+  const sections = computeStreaks(roster, playerGames, mode);
+  const lines = [];
+  for (const s of sections) {
+    lines.push(s.header);
+    for (const r of s.rows) {
+      lines.push(`${r.label}\t${r.count} ${r.range}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildTopRecordsTsv(playerGames, roster, scope = 'season') {
+  const sections = computeTopRecords(playerGames, roster, scope, 25);
+  const lines = [];
+  for (const s of sections) {
+    lines.push(s.header);
+    for (const r of s.rows) {
+      lines.push(`${r.rank}\t${r.value}\t${r.name}\t${r.span}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export const ALL_13_REPORTS = [
+  { id: 'record_when', filename: 'Record When Report.tsv', label: 'Record When Report', category: 'Team' },
+  { id: 'team_superlative', filename: 'Superlative Report.tsv', label: 'Team Superlatives Report', category: 'Team' },
+  { id: 'team_last_time', filename: 'Last Time Report.tsv', label: 'Team Last Time Report', category: 'Team' },
+  { id: 'ind_highs', filename: 'Career and Season Highs Report.tsv', label: 'Career and Season Highs', category: 'Individual' },
+  { id: 'season_totals', filename: 'Season Totals Report.tsv', label: 'Season Totals Report', category: 'Individual' },
+  { id: 'career_totals', filename: 'Career Totals Report.tsv', label: 'Career Totals Report', category: 'Individual' },
+  { id: 'ind_superlatives', filename: 'Superlatives Report.tsv', label: 'Individual Superlatives', category: 'Individual' },
+  { id: 'ind_last_time', filename: 'Individual Last Time Report.tsv', label: 'Individual Last Time', category: 'Individual' },
+  { id: 'overall_last_time', filename: 'Overall Last Time Report.tsv', label: 'Overall Last Time', category: 'Individual' },
+  { id: 'current_streaks', filename: 'Current Streaks Report.tsv', label: 'Current Streaks Report', category: 'Individual' },
+  { id: 'longest_streaks', filename: 'Longest Streaks Report.tsv', label: 'Longest Streaks Report', category: 'Individual' },
+  { id: 'season_records', filename: 'Season Records - Totals.tsv', label: 'Season Records - Totals', category: 'Records' },
+  { id: 'career_records', filename: 'Career Records - Totals.tsv', label: 'Career Records - Totals', category: 'Records' },
+];
+
+export function generateReportTsv(reportId, { games, playerGames, roster, currentSeason }) {
+  switch (reportId) {
+    case 'record_when':
+      return buildRecordWhenTsv(games, currentSeason);
+    case 'team_superlative':
+      return buildTeamSuperlativesTsv(games, currentSeason);
+    case 'team_last_time':
+      return buildTeamLastTimeTsv(games);
+    case 'ind_highs':
+      return buildIndHighsTsv(roster, playerGames, currentSeason);
+    case 'season_totals':
+      return buildIndTotalsTsv(roster, playerGames, currentSeason, 'season');
+    case 'career_totals':
+      return buildIndTotalsTsv(roster, playerGames, currentSeason, 'career');
+    case 'ind_superlatives':
+      return buildIndSuperlativesTsv(roster, playerGames, currentSeason);
+    case 'ind_last_time':
+      return buildIndLastTimeTsv(roster, playerGames);
+    case 'overall_last_time':
+      return buildOverallLastTimeTsv(roster, playerGames);
+    case 'current_streaks':
+      return buildStreaksTsv(roster, playerGames, 'current');
+    case 'longest_streaks':
+      return buildStreaksTsv(roster, playerGames, 'longest');
+    case 'season_records':
+      return buildTopRecordsTsv(playerGames, roster, 'season');
+    case 'career_records':
+      return buildTopRecordsTsv(playerGames, roster, 'career');
+    default:
+      return '';
+  }
+}
+
+export async function copyTextToClipboard(text) {
+  await navigator.clipboard.writeText(text);
+}
+
+export function downloadTsvFile(filename, content) {
+  const blob = new Blob([content], { type: 'text/tab-separated-values;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
