@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   setDoc,
   writeBatch,
@@ -16,7 +17,7 @@ const KEYS = {
   settings: 'wbb_hub_settings_v1',
 };
 
-const COLLECTIONS = {
+export const COLLECTIONS = {
   games: 'wbb_games',
   playerGames: 'wbb_player_games',
   roster: 'wbb_roster',
@@ -47,6 +48,16 @@ function writeLocal(key, value) {
   }
 }
 
+async function commitDocsInChunks(docsToWrite, chunkSize = 400) {
+  for (let i = 0; i < docsToWrite.length; i += chunkSize) {
+    const batch = writeBatch(db);
+    for (const item of docsToWrite.slice(i, i + chunkSize)) {
+      batch.set(doc(db, item.col, item.id), item.data);
+    }
+    await batch.commit();
+  }
+}
+
 export async function loadAllData() {
   let games = readLocal(KEYS.games, []);
   let playerGames = readLocal(KEYS.playerGames, []);
@@ -59,33 +70,59 @@ export async function loadAllData() {
   }
 
   let source = 'localStorage';
+  let syncError = null;
 
   if (isFirebaseConfigured && db) {
     try {
-      const [gSnap, pgSnap, rSnap] = await Promise.all([
+      const [gSnap, pgSnap, rSnap, sSnap] = await Promise.all([
         getDocs(collection(db, COLLECTIONS.games)),
         getDocs(collection(db, COLLECTIONS.playerGames)),
         getDocs(collection(db, COLLECTIONS.roster)),
+        getDoc(doc(db, COLLECTIONS.settings, 'global')),
       ]);
       const fbGames = gSnap.docs.map((d) => d.data());
       const fbPlayerGames = pgSnap.docs.map((d) => d.data());
       const fbRoster = rSnap.docs.map((d) => d.data());
+      const fbSettings = sSnap.exists() ? sSnap.data() : null;
 
       if (fbGames.length || fbPlayerGames.length || fbRoster.length) {
-        games = fbGames;
+        games = fbGames.sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
         playerGames = fbPlayerGames;
         roster = fbRoster.length ? fbRoster : roster;
         writeLocal(KEYS.games, games);
         writeLocal(KEYS.playerGames, playerGames);
         writeLocal(KEYS.roster, roster);
       }
+      if (fbSettings) {
+        settings = { ...DEFAULT_SETTINGS, ...fbSettings };
+        writeLocal(KEYS.settings, settings);
+      }
       source = 'firebase';
     } catch (err) {
+      syncError = err?.message || 'Firestore read failed';
       console.warn('Firestore read failed; using localStorage cache.', err);
     }
   }
 
-  return { games, playerGames, roster, settings, source };
+  return { games, playerGames, roster, settings, source, syncError };
+}
+
+export async function syncLocalToFirestore({ games, playerGames, roster, settings }) {
+  if (!isFirebaseConfigured || !db) {
+    return { ok: false, error: 'Firebase environment variables are not configured.' };
+  }
+  try {
+    const docsToWrite = [
+      ...roster.map((p) => ({ col: COLLECTIONS.roster, id: String(p.id), data: p })),
+      ...games.map((g) => ({ col: COLLECTIONS.games, id: String(g.gameId), data: g })),
+      ...playerGames.map((pg) => ({ col: COLLECTIONS.playerGames, id: String(pg.id), data: pg })),
+      { col: COLLECTIONS.settings, id: 'global', data: settings },
+    ];
+    await commitDocsInChunks(docsToWrite);
+    return { ok: true, count: docsToWrite.length };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to sync to Firestore.' };
+  }
 }
 
 export async function saveSettings(settings) {
@@ -93,10 +130,13 @@ export async function saveSettings(settings) {
   if (isFirebaseConfigured && db) {
     try {
       await setDoc(doc(db, COLLECTIONS.settings, 'global'), settings, { merge: true });
+      return { ok: true, source: 'firebase' };
     } catch (err) {
       console.warn('Firestore settings save failed:', err);
+      return { ok: false, source: 'localStorage', error: err?.message };
     }
   }
+  return { ok: true, source: 'localStorage' };
 }
 
 export async function upsertGamesBatch(parsedEntries, existingGames, existingPlayerGames) {
@@ -114,9 +154,9 @@ export async function upsertGamesBatch(parsedEntries, existingGames, existingPla
     gameMap.set(game.gameId, game);
     const activeRows = targetPlayers.filter((p) => !p.isTeam);
     pgByGame.set(game.gameId, activeRows);
-    docsToWrite.push({ col: COLLECTIONS.games, id: game.gameId, data: game });
+    docsToWrite.push({ col: COLLECTIONS.games, id: String(game.gameId), data: game });
     for (const pg of activeRows) {
-      docsToWrite.push({ col: COLLECTIONS.playerGames, id: pg.id, data: pg });
+      docsToWrite.push({ col: COLLECTIONS.playerGames, id: String(pg.id), data: pg });
     }
   }
 
@@ -128,23 +168,19 @@ export async function upsertGamesBatch(parsedEntries, existingGames, existingPla
   writeLocal(KEYS.games, nextGames);
   writeLocal(KEYS.playerGames, nextPlayerGames);
 
+  let synced = false;
+  let syncError = null;
   if (isFirebaseConfigured && db) {
     try {
-      // Chunk batches to stay well under Firestore's 500-op limit
-      const chunkSize = 400;
-      for (let i = 0; i < docsToWrite.length; i += chunkSize) {
-        const batch = writeBatch(db);
-        for (const item of docsToWrite.slice(i, i + chunkSize)) {
-          batch.set(doc(db, item.col, item.id), item.data);
-        }
-        await batch.commit();
-      }
+      await commitDocsInChunks(docsToWrite);
+      synced = true;
     } catch (err) {
+      syncError = err?.message || 'Firestore batch upsert failed';
       console.warn('Firestore batch upsert failed; data saved locally.', err);
     }
   }
 
-  return { games: nextGames, playerGames: nextPlayerGames };
+  return { games: nextGames, playerGames: nextPlayerGames, synced, syncError };
 }
 
 export async function updateSingleGame(updatedGame, existingGames) {
@@ -152,7 +188,9 @@ export async function updateSingleGame(updatedGame, existingGames) {
   writeLocal(KEYS.games, nextGames);
   if (isFirebaseConfigured && db) {
     try {
-      await setDoc(doc(db, COLLECTIONS.games, updatedGame.gameId), updatedGame, { merge: true });
+      await setDoc(doc(db, COLLECTIONS.games, String(updatedGame.gameId)), updatedGame, {
+        merge: true,
+      });
     } catch (err) {
       console.warn('Firestore game update failed:', err);
     }
@@ -170,12 +208,14 @@ export async function deleteSingleGame(gameId, existingGames, existingPlayerGame
 
   if (isFirebaseConfigured && db) {
     try {
-      await deleteDoc(doc(db, COLLECTIONS.games, gameId));
-      const batch = writeBatch(db);
-      for (const pg of toDeletePgs) {
-        batch.delete(doc(db, COLLECTIONS.playerGames, pg.id));
+      await deleteDoc(doc(db, COLLECTIONS.games, String(gameId)));
+      if (toDeletePgs.length > 0) {
+        const batch = writeBatch(db);
+        for (const pg of toDeletePgs) {
+          batch.delete(doc(db, COLLECTIONS.playerGames, String(pg.id)));
+        }
+        await batch.commit();
       }
-      await batch.commit();
     } catch (err) {
       console.warn('Firestore delete failed:', err);
     }
@@ -188,14 +228,12 @@ export async function saveRosterList(nextRoster) {
   writeLocal(KEYS.roster, nextRoster);
   if (isFirebaseConfigured && db) {
     try {
-      const chunkSize = 400;
-      for (let i = 0; i < nextRoster.length; i += chunkSize) {
-        const batch = writeBatch(db);
-        for (const p of nextRoster.slice(i, i + chunkSize)) {
-          batch.set(doc(db, COLLECTIONS.roster, p.id), p);
-        }
-        await batch.commit();
-      }
+      const docsToWrite = nextRoster.map((p) => ({
+        col: COLLECTIONS.roster,
+        id: String(p.id),
+        data: p,
+      }));
+      await commitDocsInChunks(docsToWrite);
     } catch (err) {
       console.warn('Firestore roster save failed:', err);
     }
@@ -208,7 +246,7 @@ export async function deleteRosterPlayer(playerId, existingRoster) {
   writeLocal(KEYS.roster, nextRoster);
   if (isFirebaseConfigured && db) {
     try {
-      await deleteDoc(doc(db, COLLECTIONS.roster, playerId));
+      await deleteDoc(doc(db, COLLECTIONS.roster, String(playerId)));
     } catch (err) {
       console.warn('Firestore roster delete failed:', err);
     }
@@ -219,7 +257,7 @@ export async function deleteRosterPlayer(playerId, existingRoster) {
 export function exportBackupJson({ games, playerGames, roster, settings }) {
   const payload = {
     app: 'gettysburg-wbb-command-hub',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     settings,
     roster,
@@ -247,20 +285,7 @@ export async function restoreBackupJson(data) {
   writeLocal(KEYS.settings, settings);
 
   if (isFirebaseConfigured && db) {
-    await saveRosterList(roster);
-    await saveSettings(settings);
-    const docs = [
-      ...games.map((g) => ({ col: COLLECTIONS.games, id: g.gameId, data: g })),
-      ...playerGames.map((pg) => ({ col: COLLECTIONS.playerGames, id: pg.id, data: pg })),
-    ];
-    const chunkSize = 400;
-    for (let i = 0; i < docs.length; i += chunkSize) {
-      const batch = writeBatch(db);
-      for (const item of docs.slice(i, i + chunkSize)) {
-        batch.set(doc(db, item.col, item.id), item.data);
-      }
-      await batch.commit();
-    }
+    await syncLocalToFirestore({ games, playerGames, roster, settings });
   }
 
   return { games, playerGames, roster, settings };
