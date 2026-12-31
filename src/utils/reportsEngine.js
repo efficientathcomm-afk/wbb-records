@@ -64,6 +64,68 @@ function formatLastTimeGame(g) {
   return `(${g.displayDate}, ${formatOpponentLabel(g.opponent, g.locationType)})`;
 }
 
+
+/**
+ * Builds a Map<playerKey, mergedBio> where jersey number (`no`) and bio fields
+ * always come from the player's MOST RECENT season (comparing roster entries
+ * and chronological player game logs).
+ */
+export function buildLatestRosterMap(roster = [], playerGames = []) {
+  const seasonScore = (s) => {
+    const m = String(s || '').match(/^(\d{4})/);
+    return m ? parseInt(m[1], 10) : 0;
+  };
+  const maxPlayerSeason = (p) => {
+    let best = seasonScore(p.season);
+    if (Array.isArray(p.seasons)) {
+      for (const s of p.seasons) best = Math.max(best, seasonScore(s));
+    }
+    return best;
+  };
+
+  // Sort roster oldest -> newest so latest season overwrites earlier seasons
+  const sortedRoster = [...roster].sort((a, b) => maxPlayerSeason(a) - maxPlayerSeason(b));
+  const map = new Map();
+  for (const p of sortedRoster) {
+    if (!p?.playerKey) continue;
+    const prev = map.get(p.playerKey) || {};
+    const prevScore = prev._seasonScore ?? -1;
+    const curScore = maxPlayerSeason(p);
+    const keepLatestNo = curScore >= prevScore && p.no ? p.no : prev.no || p.no || '';
+    map.set(p.playerKey, {
+      ...prev,
+      ...p,
+      no: keepLatestNo,
+      _seasonScore: Math.max(prevScore, curScore),
+    });
+  }
+
+  // Track latest chronological game log jersey number per player
+  const latestGameUni = new Map();
+  const chronoLogs = [...playerGames]
+    .filter((pg) => !pg.isTeam && pg.isTargetTeam !== false && (pg.gp || 0) > 0 && pg.playerKey)
+    .sort((a, b) => (a.isoDate || '').localeCompare(b.isoDate || ''));
+
+  for (const pg of chronoLogs) {
+    latestGameUni.set(pg.playerKey, {
+      uni: pg.uni || '',
+      score: seasonScore(pg.season),
+    });
+  }
+
+  for (const [pk, latest] of latestGameUni.entries()) {
+    const existing = map.get(pk);
+    if (existing) {
+      // If game log is from a strictly newer season than roster bio (or bio lacks jersey), use latest game uni
+      if (!existing.no || latest.score > (existing._seasonScore ?? 0)) {
+        map.set(pk, { ...existing, no: latest.uni || existing.no });
+      }
+    }
+  }
+
+  return map;
+}
+
 // ---------------------------------------------------------------------------
 // 1. RECORD WHEN REPORT (Season vs All-Loaded / Era)
 // ---------------------------------------------------------------------------
@@ -414,7 +476,7 @@ export const STREAK_CATEGORIES = [
 ];
 
 export function computeIndTotals(roster, playerGames, currentSeason, scope = 'season') {
-  const rosterByKey = new Map(roster.map((p) => [p.playerKey, p]));
+  const rosterByKey = buildLatestRosterMap(roster, playerGames);
   const relevant = playerGames.filter((pg) => {
     if (pg.isTeam || !pg.isTargetTeam || (pg.gp || 0) <= 0) return false;
     return scope === 'season' ? pg.season === currentSeason : rosterByKey.has(pg.playerKey);
@@ -462,7 +524,8 @@ function formatHighCell(logs, key) {
 }
 
 export function computeIndHighs(roster, playerGames, currentSeason) {
-  const sortedRoster = [...roster].sort((a, b) => (parseInt(a.no, 10) || 999) - (parseInt(b.no, 10) || 999));
+  const latestMap = buildLatestRosterMap(roster, playerGames);
+  const sortedRoster = Array.from(latestMap.values()).sort((a, b) => (parseInt(a.no, 10) || 999) - (parseInt(b.no, 10) || 999));
 
   return sortedRoster.map((p) => {
     const careerLogs = playerGames.filter(
@@ -492,7 +555,7 @@ export function computeIndHighs(roster, playerGames, currentSeason) {
 }
 
 export function computeIndSuperlatives(roster, playerGames, currentSeason) {
-  const rosterByKey = new Map(roster.map((p) => [p.playerKey, p]));
+  const rosterByKey = buildLatestRosterMap(roster, playerGames);
   return MILESTONE_CATEGORIES.map((m) => {
     const counts = new Map();
     for (const pg of playerGames) {
@@ -515,7 +578,7 @@ export function computeIndSuperlatives(roster, playerGames, currentSeason) {
 }
 
 export function computeIndLastTime(roster, playerGames) {
-  const rosterByKey = new Map(roster.map((p) => [p.playerKey, p]));
+  const rosterByKey = buildLatestRosterMap(roster, playerGames);
   const descLogs = playerGames
     .filter((pg) => !pg.isTeam && pg.isTargetTeam && (pg.gp || 0) > 0 && rosterByKey.has(pg.playerKey))
     .sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
@@ -540,7 +603,7 @@ export function computeIndLastTime(roster, playerGames) {
 }
 
 export function computeOverallLastTime(roster, playerGames) {
-  const rosterByKey = new Map(roster.map((p) => [p.playerKey, p]));
+  const rosterByKey = buildLatestRosterMap(roster, playerGames);
   const descLogs = playerGames
     .filter((pg) => !pg.isTeam && pg.isTargetTeam && (pg.gp || 0) > 0)
     .sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
@@ -559,7 +622,7 @@ export function computeOverallLastTime(roster, playerGames) {
 }
 
 export function computeStreaks(roster, playerGames, mode = 'current') {
-  const rosterByKey = new Map(roster.map((p) => [p.playerKey, p]));
+  const rosterByKey = buildLatestRosterMap(roster, playerGames);
   const logsByPlayer = new Map();
 
   for (const pg of playerGames) {
@@ -643,7 +706,7 @@ const RECORD_CATEGORIES = [
 ];
 
 export function computeTopRecords(playerGames, roster, scope = 'season', limit = 25) {
-  const rosterByKey = new Map(roster.map((p) => [p.playerKey, p]));
+  const rosterByKey = buildLatestRosterMap(roster, playerGames);
   const map = new Map();
 
   for (const pg of playerGames) {
