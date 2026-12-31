@@ -1,220 +1,563 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Download, FileSpreadsheet, History, Trophy } from 'lucide-react';
-import { computeTopRecords } from '../utils/reportsEngine.js';
-import {
-  ALL_13_REPORTS,
-  copyTextToClipboard,
-  downloadTsvFile,
-  generateReportTsv,
-} from '../utils/tsvExporter.js';
+import { Check, Code2, Copy, Download, Filter, Trophy } from 'lucide-react';
 
-export default function PillarRecordBook({ roster, playerGames, games, currentSeason = '2026-27' }) {
-  const [tab, setTab] = useState('exports');
-  const [copiedId, setCopiedId] = useState(null);
+const LIMITS = [
+  { value: 10, label: 'Top 10' },
+  { value: 25, label: 'Top 25' },
+  { value: 50, label: 'Top 50' },
+  { value: 100, label: 'Top 100' },
+  { value: 9999, label: 'All' },
+];
 
-  const ctx = useMemo(
-    () => ({ games, playerGames, roster, currentSeason }),
-    [games, playerGames, roster, currentSeason]
+const CATEGORIES = [
+  { id: 'pts', label: 'Points', short: 'PTS', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'ppg', label: 'Points Per Game', short: 'PPG', scopes: ['season', 'career'], kind: 'rate' },
+  { id: 'fgm', label: 'Field Goals Made', short: 'FGM', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'fgPct', label: 'Field Goal %', short: 'FG%', scopes: ['game', 'season', 'career', 'team'], kind: 'pct', madeKey: 'fgm', attKey: 'fga' },
+  { id: 'fgm3', label: '3-Pointers Made', short: '3PM', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'fg3Pct', label: '3-Point %', short: '3P%', scopes: ['game', 'season', 'career', 'team'], kind: 'pct', madeKey: 'fgm3', attKey: 'fga3' },
+  { id: 'ftm', label: 'Free Throws Made', short: 'FTM', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'ftPct', label: 'Free Throw %', short: 'FT%', scopes: ['game', 'season', 'career', 'team'], kind: 'pct', madeKey: 'ftm', attKey: 'fta' },
+  { id: 'treb', label: 'Rebounds', short: 'REB', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'rpg', label: 'Rebounds Per Game', short: 'RPG', scopes: ['season', 'career'], kind: 'rate' },
+  { id: 'ast', label: 'Assists', short: 'AST', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'apg', label: 'Assists Per Game', short: 'APG', scopes: ['season', 'career'], kind: 'rate' },
+  { id: 'stl', label: 'Steals', short: 'STL', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+  { id: 'blk', label: 'Blocks', short: 'BLK', scopes: ['game', 'season', 'career', 'team'], kind: 'total' },
+];
+
+function fmtPct3(ratio) {
+  if (!Number.isFinite(ratio)) return '.---';
+  if (ratio >= 1) return '1.000';
+  if (ratio <= 0) return '.000';
+  return ratio.toFixed(3).replace(/^0/, '');
+}
+
+function fmtValue(val, cat) {
+  if (cat.kind === 'pct') return fmtPct3(val);
+  if (cat.kind === 'rate') return Number(val || 0).toFixed(1);
+  return String(Math.round(val || 0));
+}
+
+function applyTieAwareLimit(rows, limit) {
+  if (!rows.length) return [];
+  const sorted = [...rows].sort((a, b) => b.value - a.value);
+
+  // Assign competition ranks (1, 2, 2, 4...)
+  const withRanks = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const val = sorted[i].value;
+    const rankNum =
+      i > 0 && Math.abs(val - sorted[i - 1].value) < 1e-9
+        ? withRanks[i - 1].rankNum
+        : i + 1;
+    withRanks.push({ ...sorted[i], rankNum });
+  }
+
+  // Always include ties at the cutoff
+  const cutoff = limit >= 9999 ? withRanks.length : limit;
+  const sliced = withRanks.filter((r) => r.rankNum <= cutoff);
+
+  const countByRank = {};
+  for (const r of sliced) {
+    countByRank[r.rankNum] = (countByRank[r.rankNum] || 0) + 1;
+  }
+
+  return sliced.map((r) => ({
+    ...r,
+    rankLabel: countByRank[r.rankNum] > 1 ? `${r.rankNum}T` : `${r.rankNum}`,
+  }));
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildSidearmHtml(scopeLabel, sections, limitLabel, minimums) {
+  const minNoteParts = [];
+  if (minimums.minGp > 0) minNoteParts.push(`min. ${minimums.minGp} GP`);
+  if (minimums.minFga > 0) minNoteParts.push(`min. ${minimums.minFga} FGA`);
+  if (minimums.minFga3 > 0) minNoteParts.push(`min. ${minimums.minFga3} 3PA`);
+  if (minimums.minFta > 0) minNoteParts.push(`min. ${minimums.minFta} FTA`);
+
+  const blocks = sections.map((sec) => {
+    const rowsHtml = sec.rows
+      .map(
+        (r) => `      <tr>
+        <td style="text-align:center;font-weight:700;">${escapeHtml(r.rankLabel)}</td>
+        <td>${escapeHtml(r.name)}</td>
+        <td style="text-align:center;">${escapeHtml(r.context)}</td>
+        <td style="text-align:right;font-weight:700;">${escapeHtml(r.displayValue)}</td>
+        <td style="text-align:right;color:#475569;">${escapeHtml(r.detail || '')}</td>
+      </tr>`
+      )
+      .join('\n');
+
+    return `  <section style="margin-bottom:24px;">
+    <h3 style="margin:0 0 8px 0;font-size:16px;border-bottom:2px solid #083344;padding-bottom:4px;color:#083344;">${escapeHtml(sec.cat.label)} (${escapeHtml(limitLabel)})</h3>
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <thead>
+        <tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;">
+          <th style="padding:6px 8px;text-align:center;width:54px;">Rank</th>
+          <th style="padding:6px 8px;text-align:left;">Name</th>
+          <th style="padding:6px 8px;text-align:center;">Season / Date</th>
+          <th style="padding:6px 8px;text-align:right;">${escapeHtml(sec.cat.short)}</th>
+          <th style="padding:6px 8px;text-align:right;">Detail</th>
+        </tr>
+      </thead>
+      <tbody>
+${rowsHtml}
+      </tbody>
+    </table>
+  </section>`;
+  });
+
+  return `<div class="gc-wbb-record-book">
+  <h2 style="margin:0 0 6px 0;color:#083344;">Gettysburg Women's Basketball — ${escapeHtml(scopeLabel)}</h2>
+  ${minNoteParts.length ? `<p style="margin:0 0 16px 0;font-size:12px;color:#475569;">Qualifiers: ${escapeHtml(minNoteParts.join(' • '))}</p>` : ''}
+${blocks.join('\n')}
+</div>`;
+}
+
+export default function PillarRecordBook({
+  games = [],
+  playerGames = [],
+}) {
+  const [scope, setScope] = useState('season'); // 'game' | 'season' | 'career' | 'team'
+  const [limit, setLimit] = useState(10);
+  const [minGp, setMinGp] = useState(5);
+  const [minFga, setMinFga] = useState(25);
+  const [minFga3, setMinFga3] = useState(15);
+  const [minFta, setMinFta] = useState(15);
+  const [selectedCats, setSelectedCats] = useState([
+    'pts',
+    'ppg',
+    'fgPct',
+    'fgm3',
+    'fg3Pct',
+    'ftPct',
+    'treb',
+    'rpg',
+    'ast',
+    'stl',
+    'blk',
+  ]);
+  const [copiedHtml, setCopiedHtml] = useState(false);
+  const [showHtmlPreview, setShowHtmlPreview] = useState(false);
+
+  const scopeCategories = useMemo(
+    () => CATEGORIES.filter((c) => c.scopes.includes(scope)),
+    [scope]
   );
 
-  const seasonRecords = useMemo(() => computeTopRecords(playerGames, roster, 'season', 25), [playerGames, roster]);
-  const careerRecords = useMemo(() => computeTopRecords(playerGames, roster, 'career', 25), [playerGames, roster]);
+  const targetPG = useMemo(
+    () => playerGames.filter((pg) => !pg.isTeam && pg.isTargetTeam !== false),
+    [playerGames]
+  );
 
-  async function handleCopyReport(reportId) {
-    const tsv = generateReportTsv(reportId, ctx);
-    await copyTextToClipboard(tsv);
-    setCopiedId(reportId);
-    setTimeout(() => setCopiedId(null), 1800);
-  }
+  const teamGames = useMemo(
+    () => games.filter((g) => g.targetTotals && g.result),
+    [games]
+  );
 
-  function handleDownloadReport(report) {
-    const tsv = generateReportTsv(report.id, ctx);
-    downloadTsvFile(report.filename, tsv);
-  }
+  // Build aggregated records for active scope
+  const aggregatedRows = useMemo(() => {
+    if (scope === 'game') {
+      return targetPG.map((pg) => ({
+        name: pg.name || pg.playerKey,
+        context: `${pg.displayDate || pg.isoDate || ''} vs ${pg.opponent || ''}`.trim(),
+        gp: 1,
+        ...pg,
+      }));
+    }
 
-  function renderRecordsGrid(sections) {
-    return (
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-        {sections.map((s) => (
-          <div key={s.header} className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-            <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-xs font-bold text-gc-navy">
-              {s.header}
-            </div>
-            <ul className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto tabular-nums">
-              {s.rows.length === 0 ? (
-                <li className="px-3.5 py-4 text-slate-400 text-center">No entries yet</li>
-              ) : (
-                s.rows.map((r, idx) => (
-                  <li key={`${r.name}-${idx}`} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-7 text-[11px] font-bold text-slate-400 shrink-0">{r.rank}</span>
-                      <span className="font-medium text-slate-800 truncate">{r.name}</span>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="font-bold text-gc-navy">{r.value}</span>
-                      <span className="text-[10px] text-slate-400 ml-1.5">{r.span}</span>
-                    </div>
-                  </li>
-                ))
-              )}
-            </ul>
-          </div>
-        ))}
-      </div>
+    if (scope === 'team') {
+      return teamGames.map((g) => ({
+        name: `vs. ${g.opponent || 'Opponent'}`,
+        context: g.displayDate || g.isoDate || g.season || '',
+        gp: 1,
+        ...g.targetTotals,
+        pts: g.targetScore ?? g.targetTotals?.pts ?? 0,
+      }));
+    }
+
+    const byKey = new Map();
+    for (const pg of targetPG) {
+      const k =
+        scope === 'season'
+          ? `${pg.playerKey}__${pg.season || ''}`
+          : pg.playerKey;
+      if (!byKey.has(k)) {
+        byKey.set(k, {
+          name: pg.name || pg.playerKey,
+          context: scope === 'season' ? pg.season || '' : new Set(),
+          gp: 0,
+          pts: 0,
+          fgm: 0,
+          fga: 0,
+          fgm3: 0,
+          fga3: 0,
+          ftm: 0,
+          fta: 0,
+          treb: 0,
+          ast: 0,
+          stl: 0,
+          blk: 0,
+        });
+      }
+      const acc = byKey.get(k);
+      if (scope === 'career' && pg.season) acc.context.add(pg.season);
+      if ((pg.gp || 0) > 0) acc.gp += 1;
+      acc.pts += Number(pg.pts || 0);
+      acc.fgm += Number(pg.fgm || 0);
+      acc.fga += Number(pg.fga || 0);
+      acc.fgm3 += Number(pg.fgm3 || 0);
+      acc.fga3 += Number(pg.fga3 || 0);
+      acc.ftm += Number(pg.ftm || 0);
+      acc.fta += Number(pg.fta || 0);
+      acc.treb += Number(pg.treb || 0);
+      acc.ast += Number(pg.ast || 0);
+      acc.stl += Number(pg.stl || 0);
+      acc.blk += Number(pg.blk || 0);
+    }
+
+    return Array.from(byKey.values()).map((r) => {
+      if (scope === 'career') {
+        const yrs = Array.from(r.context).sort();
+        const label =
+          yrs.length === 0
+            ? '—'
+            : yrs.length === 1
+              ? yrs[0]
+              : `${yrs[0].slice(0, 4)}-${yrs[yrs.length - 1].slice(-2)}`;
+        return { ...r, context: label };
+      }
+      return r;
+    });
+  }, [scope, targetPG, teamGames]);
+
+  const sections = useMemo(() => {
+    const activeCats = scopeCategories.filter((c) => selectedCats.includes(c.id));
+    return activeCats.map((cat) => {
+      const qualifying = [];
+      for (const r of aggregatedRows) {
+        let value = 0;
+        let detail = '';
+
+        if (cat.kind === 'total') {
+          value = Number(r[cat.id] || 0);
+          if (value <= 0) continue;
+          if (scope !== 'game' && scope !== 'team') detail = `${r.gp} GP`;
+        } else if (cat.kind === 'rate') {
+          const minReq = scope === 'game' || scope === 'team' ? 1 : minGp;
+          if (r.gp < minReq) continue;
+          const baseKey = cat.id === 'ppg' ? 'pts' : cat.id === 'rpg' ? 'treb' : 'ast';
+          value = r.gp > 0 ? Number(r[baseKey] || 0) / r.gp : 0;
+          detail = `${r[baseKey]} in ${r.gp} GP`;
+        } else if (cat.kind === 'pct') {
+          const att = Number(r[cat.attKey] || 0);
+          const made = Number(r[cat.madeKey] || 0);
+          const req =
+            scope === 'game' || scope === 'team'
+              ? 1
+              : cat.attKey === 'fga'
+                ? minFga
+                : cat.attKey === 'fga3'
+                  ? minFga3
+                  : minFta;
+          if (att < req) continue;
+          value = att > 0 ? made / att : 0;
+          detail = `${made}-${att}`;
+        }
+
+        qualifying.push({
+          name: r.name,
+          context: r.context,
+          value,
+          displayValue: fmtValue(value, cat),
+          detail,
+        });
+      }
+
+      return {
+        cat,
+        rows: applyTieAwareLimit(qualifying, limit),
+      };
+    });
+  }, [scope, scopeCategories, selectedCats, aggregatedRows, limit, minGp, minFga, minFga3, minFta]);
+
+  const scopeLabels = {
+    game: 'Single-Game Individual Records',
+    season: 'Single-Season Individual Records',
+    career: 'Career Individual Records',
+    team: 'Team Single-Game Records',
+  };
+
+  const limitLabel = LIMITS.find((l) => l.value === limit)?.label || `Top ${limit}`;
+
+  const sidearmHtml = useMemo(
+    () =>
+      buildSidearmHtml(scopeLabels[scope], sections, limitLabel, {
+        minGp: scope === 'game' || scope === 'team' ? 0 : minGp,
+        minFga: scope === 'game' || scope === 'team' ? 0 : minFga,
+        minFga3: scope === 'game' || scope === 'team' ? 0 : minFga3,
+        minFta: scope === 'game' || scope === 'team' ? 0 : minFta,
+      }),
+    [scope, sections, limitLabel, minGp, minFga, minFga3, minFta]
+  );
+
+  function toggleCategory(id) {
+    setSelectedCats((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
   }
 
+  async function handleCopyHtml() {
+    try {
+      await navigator.clipboard.writeText(sidearmHtml);
+      setCopiedHtml(true);
+      setTimeout(() => setCopiedHtml(false), 2000);
+    } catch {
+      setShowHtmlPreview(true);
+    }
+  }
+
+  function handleDownloadHtml() {
+    const blob = new Blob([sidearmHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `wbb-${scope}-records-top${limit >= 9999 ? 'all' : limit}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
-    <div className="space-y-4">
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-gc-navy">Record Book &amp; All 13 InDesign TSV Exports</h2>
-          <p className="text-xs text-slate-500">
-            One-click tab-delimited copy &amp; download matching every legacy <code>.tsv</code> template in your WBB Drive folder.
-          </p>
-        </div>
-      </div>
+    <div className="space-y-5">
+      {/* SCOPE TABS & EXPORT BAR */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'game', label: 'Game Records' },
+              { id: 'season', label: 'Season Records' },
+              { id: 'career', label: 'Career Records' },
+              { id: 'team', label: 'Team Records' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setScope(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border transition cursor-pointer ${
+                  scope === tab.id
+                    ? 'bg-[#083344] text-[#22d3ee] border-[#083344]'
+                    : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                <Trophy className="h-3.5 w-3.5" />
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-      {/* Sub-tabs */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {[
-          { id: 'exports', label: 'All 13 TSV Exports' },
-          { id: 'season_rec', label: 'Season Records (Top 25)' },
-          { id: 'career_rec', label: 'Career Records (Top 25)' },
-          { id: 'roadmap', label: 'Phase 3 Historical Import' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
-              tab === t.id
-                ? 'bg-gc-navy text-white shadow-sm'
-                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {/* ALL 13 TSV EXPORTS HUB */}
-      {tab === 'exports' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {ALL_13_REPORTS.map((r) => (
-            <div
-              key={r.id}
-              className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between gap-3"
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={limit}
+              onChange={(e) => setLimit(Number(e.target.value))}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold bg-slate-50 text-[#083344]"
             >
-              <div>
-                <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase mb-1.5 ${
-                    r.category === 'Team'
-                      ? 'bg-blue-100 text-gc-navy'
-                      : r.category === 'Individual'
-                        ? 'bg-orange-100 text-orange-800'
-                        : 'bg-emerald-100 text-emerald-800'
+              {LIMITS.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label} (+ ties)
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleCopyHtml}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#083344] hover:bg-[#0e4f68] text-white text-xs font-bold cursor-pointer"
+            >
+              {copiedHtml ? (
+                <Check className="h-3.5 w-3.5 text-[#22d3ee]" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 text-[#22d3ee]" />
+              )}
+              {copiedHtml ? 'Copied HTML' : 'Copy Sidearm HTML'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadHtml}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              .html
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowHtmlPreview((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer"
+              title="Preview raw HTML"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* MINIMUMS & CATEGORY PICKER */}
+        <div className="border-t border-slate-100 pt-3 flex flex-col gap-3">
+          {scope !== 'game' && scope !== 'team' && (
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="inline-flex items-center gap-1 font-bold text-slate-600">
+                <Filter className="h-3.5 w-3.5" />
+                Minimums:
+              </span>
+              <label className="inline-flex items-center gap-1">
+                <span>GP</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={minGp}
+                  onChange={(e) => setMinGp(Number(e.target.value) || 0)}
+                  className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-center tabular-nums"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span>FGA</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={minFga}
+                  onChange={(e) => setMinFga(Number(e.target.value) || 0)}
+                  className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-center tabular-nums"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span>3PA</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={minFga3}
+                  onChange={(e) => setMinFga3(Number(e.target.value) || 0)}
+                  className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-center tabular-nums"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span>FTA</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={minFta}
+                  onChange={(e) => setMinFta(Number(e.target.value) || 0)}
+                  className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-center tabular-nums"
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-bold text-slate-600 mr-1">Categories:</span>
+            {scopeCategories.map((cat) => {
+              const active = selectedCats.includes(cat.id);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => toggleCategory(cat.id)}
+                  className={`px-2 py-0.5 rounded-md border font-semibold cursor-pointer transition ${
+                    active
+                      ? 'bg-cyan-100 text-[#083344] border-cyan-300'
+                      : 'bg-white text-slate-400 border-slate-200 hover:text-slate-700'
                   }`}
                 >
-                  {r.category}
-                </span>
-                <h3 className="text-sm font-bold text-slate-900">{r.label}</h3>
-                <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">{r.filename}</p>
-              </div>
-              <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => handleCopyReport(r.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-gc-navy text-white hover:bg-gc-navyLight transition"
-                >
-                  {copiedId === r.id ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-300" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  {copiedId === r.id ? 'Copied!' : 'Copy TSV'}
+                  {cat.short}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadReport(r)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  .tsv
-                </button>
-              </div>
-            </div>
-          ))}
+              );
+            })}
+          </div>
         </div>
-      )}
+      </div>
 
-      {tab === 'season_rec' && (
-        <div className="space-y-3">
-          <div className="flex justify-end">
+      {/* OPTIONAL RAW HTML PREVIEW */}
+      {showHtmlPreview && (
+        <div className="bg-slate-900 text-cyan-200 rounded-xl p-4 shadow overflow-hidden">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#22d3ee]">
+              Sidearm HTML Preview
+            </span>
             <button
               type="button"
-              onClick={() => handleCopyReport('season_records')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-gc-navy text-white hover:bg-gc-navyLight"
+              onClick={() => setShowHtmlPreview(false)}
+              className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
             >
-              {copiedId === 'season_records' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedId === 'season_records' ? 'Copied!' : 'Copy Season Records TSV'}
+              Close
             </button>
           </div>
-          {renderRecordsGrid(seasonRecords)}
+          <pre className="text-[11px] font-mono overflow-x-auto max-h-64 whitespace-pre-wrap">
+            {sidearmHtml}
+          </pre>
         </div>
       )}
 
-      {tab === 'career_rec' && (
-        <div className="space-y-3">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => handleCopyReport('career_records')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-gc-navy text-white hover:bg-gc-navyLight"
-            >
-              {copiedId === 'career_records' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedId === 'career_records' ? 'Copied!' : 'Copy Career Records TSV'}
-            </button>
-          </div>
-          {renderRecordsGrid(careerRecords)}
-        </div>
-      )}
+      {/* RECORD TABLES */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+        {sections.map((sec) => (
+          <div
+            key={sec.cat.id}
+            className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
+          >
+            <div className="bg-[#083344] text-white px-4 py-2.5 border-b-2 border-[#22d3ee] flex items-center justify-between">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                {sec.cat.label}
+              </h3>
+              <span className="text-[11px] text-[#22d3ee] font-semibold">
+                {limitLabel} ({sec.rows.length} rows)
+              </span>
+            </div>
 
-      {tab === 'roadmap' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
-            <div className="w-9 h-9 rounded-lg bg-orange-50 text-orange-700 flex items-center justify-center">
-              <History className="w-5 h-5" />
-            </div>
-            <h3 className="font-bold text-sm text-slate-900">Historical CSV / Sheet Importers</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              One-time import pipelines for <code>GameData</code> (2000–present),{' '}
-              <code>Pre 2000 WBSK Stats</code>, <code>W Basketball Honors</code>, and{' '}
-              <code>W Basketball Postseason</code> back to 1945–46.
-            </p>
+            {sec.rows.length === 0 ? (
+              <div className="p-5 text-xs text-slate-500 text-center">
+                No entries meet the current minimums.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse tabular-nums">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500">
+                      <th className="py-2 px-2 text-center w-12">Rank</th>
+                      <th className="py-2 px-2 text-left">Name</th>
+                      <th className="py-2 px-2 text-center">Season / Date</th>
+                      <th className="py-2 px-2 text-right">{sec.cat.short}</th>
+                      <th className="py-2 px-2 text-right">Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sec.rows.map((r, i) => (
+                      <tr key={`${sec.cat.id}_${i}`} className="hover:bg-cyan-50/40">
+                        <td className="py-2 px-2 text-center font-bold text-[#083344]">
+                          {r.rankLabel}
+                        </td>
+                        <td className="py-2 px-2 font-semibold text-slate-900">{r.name}</td>
+                        <td className="py-2 px-2 text-center text-slate-600">{r.context}</td>
+                        <td className="py-2 px-2 text-right font-extrabold text-[#083344]">
+                          {r.displayValue}
+                        </td>
+                        <td className="py-2 px-2 text-right text-slate-500">{r.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
-            <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
-              <Trophy className="w-5 h-5" />
-            </div>
-            <h3 className="font-bold text-sm text-slate-900">Opponent Series H2H Hub</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Interactive Head-to-Head Dashboard matching <code>W Basketball Dashboard</code> across
-              All Games, Neutral, Centennial, Postseason, and Coach Nate Davis splits.
-            </p>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
-            <div className="w-9 h-9 rounded-lg bg-blue-50 text-gc-navy flex items-center justify-center">
-              <FileSpreadsheet className="w-5 h-5" />
-            </div>
-            <h3 className="font-bold text-sm text-slate-900">Postseason &amp; Honors Archive</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Centennial Conference &amp; NCAA Tournament appearances, seeds, OT games, plus
-              All-Conference, All-Region, All-America, and Academic honor trackers.
-            </p>
-          </div>
-        </div>
-      )}
+        ))}
+      </div>
     </div>
   );
 }
