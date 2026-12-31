@@ -297,6 +297,9 @@ export default function PillarLiveCheck({
   const [mode, setMode] = useState('pbp'); // 'pbp' | 'analyst'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [targetSide, setTargetSide] = useState('AUTO'); // 'AUTO' | 'H' | 'V'
+  const [rawXml, setRawXml] = useState('');
+  const [rawFileName, setRawFileName] = useState('live.xml');
   const [liveEntry, setLiveEntry] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
@@ -348,9 +351,13 @@ export default function PillarLiveCheck({
       if (!res.ok || !payload.xml) {
         throw new Error(payload.error || `HTTP ${res.status}`);
       }
+      const fname = targetUrl.split('/').pop() || 'live.xml';
+      setRawXml(payload.xml);
+      setRawFileName(fname);
       const parsed = parseBasketballXml(payload.xml, {
         targetTeamId: defaultTargetTeamId,
-        fileName: targetUrl.split('/').pop() || 'live.xml',
+        targetSide,
+        fileName: fname,
       });
       setLiveEntry(parsed);
       setLastUpdated(Date.now());
@@ -371,7 +378,7 @@ export default function PillarLiveCheck({
     }, pollSeconds * 1000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pollSeconds, feedUrl]);
+  }, [pollSeconds, feedUrl, targetSide]);
 
   function handleLocalXml(e) {
     const file = e.target.files?.[0];
@@ -379,8 +386,12 @@ export default function PillarLiveCheck({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = parseBasketballXml(String(reader.result || ''), {
+        const xmlStr = String(reader.result || '');
+        setRawXml(xmlStr);
+        setRawFileName(file.name);
+        const parsed = parseBasketballXml(xmlStr, {
           targetTeamId: defaultTargetTeamId,
+          targetSide,
           fileName: file.name,
         });
         setLiveEntry(parsed);
@@ -392,6 +403,22 @@ export default function PillarLiveCheck({
     };
     reader.readAsText(file);
     e.target.value = '';
+  }
+
+  function handleChangeSide(nextSide) {
+    setTargetSide(nextSide);
+    if (!rawXml) return;
+    try {
+      const parsed = parseBasketballXml(rawXml, {
+        targetTeamId: defaultTargetTeamId,
+        targetSide: nextSide,
+        fileName: rawFileName || 'live.xml',
+      });
+      setLiveEntry(parsed);
+      setError('');
+    } catch (err) {
+      setError(err?.message || 'Unable to re-parse XML with selected team side.');
+    }
   }
 
   function togglePin(id) {
@@ -483,6 +510,30 @@ export default function PillarLiveCheck({
             className="flex-1 min-w-[260px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono"
           />
 
+          <div
+            className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-bold shrink-0"
+            title="Choose which team side to track (Auto matches Gettysburg by ID, name, or NCAA code)"
+          >
+            {[
+              { id: 'AUTO', label: 'Auto' },
+              { id: 'H', label: 'Home (H)' },
+              { id: 'V', label: 'Visitor (V)' },
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleChangeSide(opt.id)}
+                className={`px-2.5 py-1.5 cursor-pointer transition ${
+                  targetSide === opt.id
+                    ? 'bg-[#083344] text-[#22d3ee]'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <select
             value={pollSeconds}
             onChange={(e) => setPollSeconds(Number(e.target.value))}
@@ -520,7 +571,12 @@ export default function PillarLiveCheck({
           <div className="text-[11px] text-slate-500">
             Last pulled: <strong>{new Date(lastUpdated).toLocaleTimeString()}</strong>
             {g?.sourceFormat ? ` • ${g.sourceFormat}` : ''}
-            {g?.targetMatch ? '' : ' • Note: target team ID not found, showing home team'}
+            {g?.targetSide ? ` • Tracking: ${g.targetTeamName} (${g.targetSide === 'V' ? 'Visitor' : 'Home'})` : ''}
+            {g && !g.targetMatch
+              ? ' • Auto-match did not find target team, showing Home (switch to V if needed)'
+              : g?.targetMatchMethod && g.targetMatchMethod !== 'id'
+                ? ` • matched via ${g.targetMatchMethod}`
+                : ''}
           </div>
         )}
 
