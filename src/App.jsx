@@ -11,6 +11,7 @@ import PillarRecordBook from './components/PillarRecordBook.jsx';
 import EditGameModal from './components/EditGameModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import {
+  DEFAULT_SEASON_RULES,
   DEFAULT_SETTINGS,
   deleteRosterPlayer,
   deleteSingleGame,
@@ -18,6 +19,7 @@ import {
   loadAllData,
   restoreBackupJson,
   saveRosterList,
+  saveSeasonRule,
   saveSettings,
   updateSingleGame,
   upsertGamesBatch,
@@ -29,6 +31,7 @@ export default function App() {
   const [games, setGames] = useState([]);
   const [playerGames, setPlayerGames] = useState([]);
   const [roster, setRoster] = useState([]);
+  const [seasonRules, setSeasonRules] = useState(DEFAULT_SEASON_RULES);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [selectedSeason, setSelectedSeason] = useState(DEFAULT_SETTINGS.currentSeason);
   const [cloudStatus, setCloudStatus] = useState('syncing');
@@ -46,6 +49,7 @@ export default function App() {
     setGames(data.games);
     setPlayerGames(data.playerGames);
     setRoster(data.roster);
+    setSeasonRules(data.seasonRules || DEFAULT_SEASON_RULES);
     setSettings(data.settings);
     setSelectedSeason((prev) =>
       prev === 'ALL' ? prev : data.settings.currentSeason || DEFAULT_SETTINGS.currentSeason
@@ -73,12 +77,15 @@ export default function App() {
   const seasons = useMemo(() => {
     const set = new Set();
     if (settings.currentSeason) set.add(settings.currentSeason);
+    for (const r of seasonRules) {
+      if (r.seasonId) set.add(r.seasonId);
+    }
     for (const g of games) {
       if (g.season) set.add(g.season);
     }
     const sorted = Array.from(set).sort((a, b) => b.localeCompare(a));
     return [...sorted, 'ALL'];
-  }, [games, settings.currentSeason]);
+  }, [games, seasonRules, settings.currentSeason]);
 
   function handleSelectPlayer(playerKey) {
     setSelectedPlayerKey(playerKey);
@@ -111,6 +118,37 @@ export default function App() {
     setStatusBanner(`Synced ${newPlayers.length} player${newPlayers.length === 1 ? '' : 's'} to roster.`);
   }
 
+  async function handleMergePlayers(primaryId, duplicateId) {
+    const primary = roster.find((p) => p.id === primaryId);
+    const dup = roster.find((p) => p.id === duplicateId);
+    if (!primary || !dup) return;
+
+    const pSeasons = Array.isArray(primary.seasons) && primary.seasons.length
+      ? primary.seasons
+      : [primary.season];
+    const dSeasons = Array.isArray(dup.seasons) && dup.seasons.length
+      ? dup.seasons
+      : [dup.season];
+
+    const merged = {
+      ...primary,
+      seasons: Array.from(new Set([...pSeasons, ...dSeasons].filter(Boolean))),
+      height: primary.height || dup.height || '',
+      hometown: primary.hometown || dup.hometown || '',
+      highSchool: primary.highSchool || dup.highSchool || '',
+      major: primary.major || dup.major || '',
+      pronunciation: primary.pronunciation || dup.pronunciation || '',
+    };
+
+    const next = roster
+      .filter((p) => p.id !== duplicateId)
+      .map((p) => (p.id === primaryId ? merged : p));
+    setRoster(next);
+    await deleteRosterPlayer(duplicateId, roster);
+    await saveRosterList(next);
+    setStatusBanner(`Merged ${dup.name} into ${primary.name}.`);
+  }
+
   async function handleDeletePlayer(playerId) {
     const next = await deleteRosterPlayer(playerId, roster);
     setRoster(next);
@@ -135,11 +173,20 @@ export default function App() {
     }
   }
 
-  async function handleSaveEditedGame(updatedGame) {
+  async function handleSaveGame(updatedGame) {
     const nextGames = await updateSingleGame(updatedGame, games);
     setGames(nextGames);
     setEditingGame(null);
-    setStatusBanner(`Updated ${updatedGame.opponent} metadata.`);
+    setStatusBanner(`Saved ${updatedGame.opponent}.`);
+  }
+
+  async function handleBulkAddGames(newGames) {
+    let nextGames = [...games];
+    for (const g of newGames) {
+      nextGames = await updateSingleGame(g, nextGames);
+    }
+    setGames(nextGames);
+    setStatusBanner(`Imported ${newGames.length} scheduled game${newGames.length === 1 ? '' : 's'}.`);
   }
 
   async function handleDeleteGame(gameId) {
@@ -147,6 +194,15 @@ export default function App() {
     setGames(res.games);
     setPlayerGames(res.playerGames);
     setStatusBanner(`Deleted game ${gameId}.`);
+  }
+
+  async function handleSaveSeasonRule(rule) {
+    const nextRules = await saveSeasonRule(rule, seasonRules);
+    setSeasonRules(nextRules);
+    setSelectedSeason(rule.seasonId);
+    setStatusBanner(
+      `Saved ${rule.seasonId} ruleset (${rule.format === 'halves' ? 'Halves' : 'Quarters'}).`
+    );
   }
 
   async function handleSaveSettings(nextSettings) {
@@ -168,6 +224,7 @@ export default function App() {
     setGames(restored.games);
     setPlayerGames(restored.playerGames);
     setRoster(restored.roster);
+    setSeasonRules(restored.seasonRules || DEFAULT_SEASON_RULES);
     setSettings(restored.settings);
     if (restored.settings.currentSeason) {
       setSelectedSeason(restored.settings.currentSeason);
@@ -249,12 +306,22 @@ export default function App() {
         {activePillar === 'roster' && (
           <PillarRoster
             roster={roster}
+            games={games}
             playerGames={playerGames}
+            seasons={seasons}
+            seasonRules={seasonRules}
             currentSeason={activeSeasonProp}
+            onSelectSeason={setSelectedSeason}
             onSavePlayer={handleSavePlayer}
             onDeletePlayer={handleDeletePlayer}
             onBulkAddPlayers={handleBulkAddPlayers}
+            onMergePlayers={handleMergePlayers}
+            onSaveGame={handleSaveGame}
+            onDeleteGame={handleDeleteGame}
+            onBulkAddGames={handleBulkAddGames}
+            onSaveSeasonRule={handleSaveSeasonRule}
             onSelectPlayer={handleSelectPlayer}
+            onNotify={setStatusBanner}
           />
         )}
 
@@ -296,7 +363,7 @@ export default function App() {
       <EditGameModal
         game={editingGame}
         onClose={() => setEditingGame(null)}
-        onSave={handleSaveEditedGame}
+        onSave={handleSaveGame}
       />
 
       <SettingsModal
@@ -304,7 +371,9 @@ export default function App() {
         settings={settings}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={handleSaveSettings}
-        onExportBackup={() => exportBackupJson({ games, playerGames, roster, settings })}
+        onExportBackup={() =>
+          exportBackupJson({ games, playerGames, roster, settings, seasonRules })
+        }
         onImportBackup={handleImportBackup}
         onResetSeedRoster={handleResetSeedRoster}
       />
