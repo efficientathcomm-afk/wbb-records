@@ -5,8 +5,8 @@ import LandingHub from './components/LandingHub.jsx';
 import BasketballIcon from './components/BasketballIcon.jsx';
 import PillarRoster from './components/PillarRoster.jsx';
 import PillarIngestion from './components/PillarIngestion.jsx';
-import PillarTeamSplits from './components/PillarTeamSplits.jsx';
-import PillarIndividual from './components/PillarIndividual.jsx';
+import PillarLiveCheck from './components/PillarLiveCheck.jsx';
+import PillarEnhancedReports from './components/PillarEnhancedReports.jsx';
 import PillarRecordBook from './components/PillarRecordBook.jsx';
 import EditGameModal from './components/EditGameModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
@@ -89,12 +89,12 @@ export default function App() {
 
   function handleSelectPlayer(playerKey) {
     setSelectedPlayerKey(playerKey);
-    if (playerKey) setActivePillar('individual');
+    if (playerKey) setActivePillar('reports');
   }
 
   function handleSelectPillar(id) {
     setActivePillar(id);
-    if (id !== 'individual') setSelectedPlayerKey(null);
+    if (id !== 'reports') setSelectedPlayerKey(null);
   }
 
   async function handleSavePlayer(player) {
@@ -123,12 +123,12 @@ export default function App() {
     const dup = roster.find((p) => p.id === duplicateId);
     if (!primary || !dup) return;
 
-    const pSeasons = Array.isArray(primary.seasons) && primary.seasons.length
-      ? primary.seasons
-      : [primary.season];
-    const dSeasons = Array.isArray(dup.seasons) && dup.seasons.length
-      ? dup.seasons
-      : [dup.season];
+    const pSeasons =
+      Array.isArray(primary.seasons) && primary.seasons.length
+        ? primary.seasons
+        : [primary.season];
+    const dSeasons =
+      Array.isArray(dup.seasons) && dup.seasons.length ? dup.seasons : [dup.season];
 
     const merged = {
       ...primary,
@@ -336,12 +336,19 @@ export default function App() {
           />
         )}
 
-        {activePillar === 'team' && (
-          <PillarTeamSplits games={games} currentSeason={activeSeasonProp} />
+        {activePillar === 'live' && (
+          <PillarLiveCheck
+            games={games}
+            playerGames={playerGames}
+            defaultTargetTeamId={settings.defaultTargetTeamId}
+            currentSeason={activeSeasonProp}
+            onCommitGame={handleCommitParsedGames}
+          />
         )}
 
-        {activePillar === 'individual' && (
-          <PillarIndividual
+        {activePillar === 'reports' && (
+          <PillarEnhancedReports
+            games={games}
             roster={roster}
             playerGames={playerGames}
             currentSeason={activeSeasonProp}
@@ -352,10 +359,8 @@ export default function App() {
 
         {activePillar === 'records' && (
           <PillarRecordBook
-            roster={roster}
-            playerGames={playerGames}
             games={games}
-            currentSeason={activeSeasonProp}
+            playerGames={playerGames}
           />
         )}
       </main>
