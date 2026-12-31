@@ -1,6 +1,9 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 
+// ---------------------------------------------------------------------------
+// 1. Primary Sport Project (wbb-records: XML games, rosters, live check)
+// ---------------------------------------------------------------------------
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -38,7 +41,8 @@ let initError = null;
 
 if (isFirebaseConfigured) {
   try {
-    app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+    const existingDefault = getApps().find((a) => a.name === '[DEFAULT]');
+    app = existingDefault || initializeApp(firebaseConfig);
     db = getFirestore(app);
   } catch (err) {
     initError = err?.message || String(err);
@@ -46,4 +50,62 @@ if (isFirebaseConfigured) {
   }
 }
 
-export { app, db, initError };
+// ---------------------------------------------------------------------------
+// 2. Shared Cross-Sport Results Project (alltime_results, coaches, opponents)
+// ---------------------------------------------------------------------------
+const resultsFirebaseConfig = {
+  apiKey: import.meta.env.VITE_RESULTS_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_RESULTS_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_RESULTS_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_RESULTS_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_RESULTS_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_RESULTS_FIREBASE_APP_ID,
+};
+
+export const resultsFirebaseDiagnostics = {
+  hasApiKey: Boolean(resultsFirebaseConfig.apiKey),
+  hasAuthDomain: Boolean(resultsFirebaseConfig.authDomain),
+  hasProjectId: Boolean(resultsFirebaseConfig.projectId),
+  hasStorageBucket: Boolean(resultsFirebaseConfig.storageBucket),
+  hasMessagingSenderId: Boolean(resultsFirebaseConfig.messagingSenderId),
+  hasAppId: Boolean(resultsFirebaseConfig.appId),
+  projectId: resultsFirebaseConfig.projectId || null,
+  missingKeys: [
+    !resultsFirebaseConfig.apiKey && 'VITE_RESULTS_FIREBASE_API_KEY',
+    !resultsFirebaseConfig.authDomain && 'VITE_RESULTS_FIREBASE_AUTH_DOMAIN',
+    !resultsFirebaseConfig.projectId && 'VITE_RESULTS_FIREBASE_PROJECT_ID',
+    !resultsFirebaseConfig.storageBucket && 'VITE_RESULTS_FIREBASE_STORAGE_BUCKET',
+    !resultsFirebaseConfig.messagingSenderId && 'VITE_RESULTS_FIREBASE_MESSAGING_SENDER_ID',
+    !resultsFirebaseConfig.appId && 'VITE_RESULTS_FIREBASE_APP_ID',
+  ].filter(Boolean),
+};
+
+export const isResultsFirebaseConfigured = Boolean(
+  resultsFirebaseConfig.apiKey &&
+    resultsFirebaseConfig.projectId &&
+    resultsFirebaseConfig.appId
+);
+
+let resultsApp = null;
+let resultsDb = null;
+let resultsInitError = null;
+
+if (isResultsFirebaseConfigured) {
+  try {
+    const existingResults = getApps().find((a) => a.name === 'results');
+    resultsApp = existingResults || initializeApp(resultsFirebaseConfig, 'results');
+    resultsDb = getFirestore(resultsApp);
+  } catch (err) {
+    resultsInitError = err?.message || String(err);
+    console.warn('Shared Results Firebase initialization failed.', err);
+  }
+}
+
+export {
+  app,
+  db,
+  initError,
+  resultsApp,
+  resultsDb,
+  resultsInitError,
+};
