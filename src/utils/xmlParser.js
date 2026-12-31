@@ -248,7 +248,7 @@ export function parseBasketballXml(xmlText, options = {}) {
   const rulesEl = venue.querySelector('rules');
   const statusEl = root.querySelector('status');
 
-  const rawGameId = strAttr(venue, 'gameid') || fileName.replace(/\.xml$/i, '');
+  const rawXmlGameId = strAttr(venue, 'gameid') || fileName.replace(/\.xml$/i, '');
   const visId = strAttr(venue, 'visid');
   const homeId = strAttr(venue, 'homeid');
   const visName = strAttr(venue, 'visname');
@@ -257,6 +257,13 @@ export function parseBasketballXml(xmlText, options = {}) {
   const isoDate = toIsoDate(rawDate);
   const displayDate = toDisplayDate(rawDate);
   const season = inferSeasonFromDate(rawDate);
+  const cleanXmlGameId = rawXmlGameId
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const rawGameId = isoDate
+    ? `${isoDate}_${cleanXmlGameId}`
+    : `${season}_${cleanXmlGameId}`;
   const location = strAttr(venue, 'location');
   const startTime = strAttr(venue, 'time') || strAttr(venue, 'start');
   const attendance = intAttr(venue, 'attend');
@@ -322,6 +329,7 @@ export function parseBasketballXml(xmlText, options = {}) {
 
   const game = {
     gameId: rawGameId,
+    xmlGameId: rawXmlGameId,
     fileName,
     sourceFormat,
     generated,
