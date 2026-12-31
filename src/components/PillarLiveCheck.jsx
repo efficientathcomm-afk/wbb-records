@@ -60,11 +60,17 @@ const TEAM_HIGH_CHECKS = [
 const TEAM_LOW_COMPLETE_CHECKS = [
   { key: 'oppPts', label: 'OPP PTS', name: 'points allowed', get: (g) => g.oppScore },
   { key: 'to', label: 'TO', name: 'turnovers', get: (g) => g.targetTotals?.to },
-  { key: 'oppFgPct', label: 'OPP FG%', name: 'opponent FG%', isPct: true, get: (g) => pctValue(g.oppTotals?.fgm, g.oppTotals?.fga, 20) },
+  {
+    key: 'oppFgPct',
+    label: 'OPP FG%',
+    name: 'opponent FG%',
+    isPct: true,
+    get: (g) => pctValue(g.oppTotals?.fgm, g.oppTotals?.fga, 20),
+  },
 ];
 
-// Best Since... metric definitions
-const BEST_SINCE_METRICS = [
+// Best Since... team metric definitions
+const BEST_SINCE_TEAM_METRICS = [
   { id: 'pts', label: 'Points', short: 'pts', supportsPeriods: true, supportsMargin: true },
   { id: 'treb', label: 'Rebounds (TREB)', short: 'reb', supportsPeriods: false, supportsMargin: true },
   { id: 'oreb', label: 'Off. Rebounds (OREB)', short: 'oreb', supportsPeriods: false, supportsMargin: true },
@@ -88,6 +94,29 @@ const BEST_SINCE_METRICS = [
   { id: 'ptsFastb', label: 'Fast Break Points', short: 'fast-break pts', supportsPeriods: false, supportsMargin: false },
   { id: 'ptsCh2', label: 'Second-Chance Points', short: '2nd-ch pts', supportsPeriods: false, supportsMargin: false },
   { id: 'largeLead', label: 'Largest Lead', short: 'pt lead', supportsPeriods: false, supportsMargin: false },
+];
+
+// Best Since... individual player metric definitions
+const BEST_SINCE_PLAYER_METRICS = [
+  { id: 'pts', label: 'Points (PTS)', short: 'pts' },
+  { id: 'treb', label: 'Rebounds (TREB)', short: 'reb' },
+  { id: 'oreb', label: 'Off. Rebounds (OREB)', short: 'oreb' },
+  { id: 'dreb', label: 'Def. Rebounds (DREB)', short: 'dreb' },
+  { id: 'ast', label: 'Assists (AST)', short: 'ast' },
+  { id: 'stl', label: 'Steals (STL)', short: 'stl' },
+  { id: 'blk', label: 'Blocks (BLK)', short: 'blk' },
+  { id: 'fgm3', label: '3-Pointers Made (3PM)', short: '3PM' },
+  { id: 'fga3', label: '3-Pointers Att. (3PA)', short: '3PA' },
+  { id: 'fgm', label: 'Field Goals Made (FGM)', short: 'FGM' },
+  { id: 'ftm', label: 'Free Throws Made (FTM)', short: 'FTM' },
+  { id: 'fta', label: 'Free Throws Att. (FTA)', short: 'FTA' },
+  { id: 'to', label: 'Turnovers (TO)', short: 'TO' },
+  { id: 'min', label: 'Minutes (MIN)', short: 'min' },
+  { id: 'fgPct', label: 'FG% (min 5 FGA)', short: 'FG%', isPct: true, minAtt: 5 },
+  { id: 'fg3Pct', label: '3P% (min 3 3PA)', short: '3P%', isPct: true, minAtt: 3 },
+  { id: 'ftPct', label: 'FT% (min 4 FTA)', short: 'FT%', isPct: true, minAtt: 4 },
+  { id: 'dd', label: 'Double-Double', short: 'double-double', isMilestone: true },
+  { id: 'td', label: 'Triple-Double', short: 'triple-double', isMilestone: true },
 ];
 
 const PERIOD_OPTIONS = [
@@ -124,9 +153,19 @@ function pctValue(made, att, minAtt = 0) {
 function parsePctThreshold(raw) {
   const n = Number(raw);
   if (Number.isNaN(n)) return null;
-  // Allow entering either .550 / 0.55 or 55 / 55.0
   if (n > 1) return n / 100;
   return n;
+}
+
+function countDoubleDigitCats(p) {
+  const cats = [
+    { label: 'PTS', val: Number(p.pts || 0) },
+    { label: 'REB', val: Number(p.treb || 0) },
+    { label: 'AST', val: Number(p.ast || 0) },
+    { label: 'STL', val: Number(p.stl || 0) },
+    { label: 'BLK', val: Number(p.blk || 0) },
+  ];
+  return cats.filter((c) => c.val >= 10);
 }
 
 function getGamePeriodScore(g, side, period) {
@@ -145,7 +184,12 @@ function getGamePeriodScore(g, side, period) {
   const getOneH = (halfIdx) => {
     const i1 = halfIdx === 1 ? 0 : 2;
     const i2 = i1 + 1;
-    if (tQ[i1] === undefined || tQ[i2] === undefined || oQ[i1] === undefined || oQ[i2] === undefined) {
+    if (
+      tQ[i1] === undefined ||
+      tQ[i2] === undefined ||
+      oQ[i1] === undefined ||
+      oQ[i2] === undefined
+    ) {
       return null;
     }
     const tVal = (tQ[i1] || 0) + (tQ[i2] || 0);
@@ -240,9 +284,39 @@ function getGameMetricCandidates(g, metricId, side, period) {
   return [{ label: 'Game', val: Number(v || 0) }];
 }
 
+function getPlayerMetricInfo(pg, metricId) {
+  if (metricId === 'fgPct') {
+    const v = pctValue(pg.fgm, pg.fga, 5);
+    return v === null ? null : { val: v, detail: `${pg.fgm}-${pg.fga} FG` };
+  }
+  if (metricId === 'fg3Pct') {
+    const v = pctValue(pg.fgm3, pg.fga3, 3);
+    return v === null ? null : { val: v, detail: `${pg.fgm3}-${pg.fga3} 3P` };
+  }
+  if (metricId === 'ftPct') {
+    const v = pctValue(pg.ftm, pg.fta, 4);
+    return v === null ? null : { val: v, detail: `${pg.ftm}-${pg.fta} FT` };
+  }
+  if (metricId === 'dd') {
+    const hit = countDoubleDigitCats(pg);
+    if (hit.length < 2) return null;
+    return { val: hit.length, detail: hit.map((c) => `${c.val} ${c.label}`).join(' / ') };
+  }
+  if (metricId === 'td') {
+    const hit = countDoubleDigitCats(pg);
+    if (hit.length < 3) return null;
+    return { val: hit.length, detail: hit.map((c) => `${c.val} ${c.label}`).join(' / ') };
+  }
+  const raw = pg[metricId];
+  if (raw === undefined || raw === null) return null;
+  const line = `${pg.pts || 0}p/${pg.treb || 0}r/${pg.ast || 0}a`;
+  return { val: Number(raw || 0), detail: line };
+}
+
 function formatMetricVal(val, metricMeta, side) {
   if (val === null || val === undefined || Number.isNaN(val)) return '—';
   if (metricMeta?.isPct) return fmtPctFromRatio(val);
+  if (metricMeta?.isMilestone) return val >= 3 ? 'Triple-Double' : 'Double-Double';
   if (side === 'margin' && val > 0) return `+${val}`;
   return String(val);
 }
@@ -253,14 +327,12 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
   const liveGameId = liveGame.gameId;
   const liveSeason = liveGame.season || currentSeason;
 
-  // Exclude the live game itself so re-polling after commit never double-counts
   const basePG = historicalPlayerGames.filter(
     (pg) => !pg.isTeam && pg.gameId !== liveGameId && pg.isTargetTeam !== false
   );
   const baseGames = historicalGames.filter((g) => g.gameId !== liveGameId);
   const seasonGames = baseGames.filter((g) => (g.season || currentSeason) === liveSeason);
 
-  // Build program single-game record highs
   const recordHighs = {};
   for (const s of STAT_META) {
     let maxVal = 0;
@@ -275,7 +347,6 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
     recordHighs[s.key] = { value: maxVal, holder };
   }
 
-  // Build per-player baselines (season highs, career highs, career totals)
   const baselines = new Map();
   for (const pg of basePG) {
     const pk = pg.playerKey;
@@ -314,7 +385,6 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
       careerTotals: { pts: 0, treb: 0, ast: 0, stl: 0, blk: 0, fgm3: 0, gp: 0 },
     };
 
-    // Double-double / near double-double check
     const ddCats = [
       { label: 'PTS', val: Number(p.pts || 0) },
       { label: 'REB', val: Number(p.treb || 0) },
@@ -355,7 +425,6 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
       });
     }
 
-    // Stat-by-stat checks: Record, Career High, Season High, Milestones
     for (const s of STAT_META) {
       const val = Number(p[s.key] || 0);
       if (val <= 0) continue;
@@ -434,7 +503,6 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
         });
       }
 
-      // Career milestones
       const preTotal = base.careerTotals[s.key] || 0;
       const liveTotal = preTotal + val;
       for (const m of MILESTONE_STEPS[s.key] || []) {
@@ -489,7 +557,6 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
     });
   }
 
-  // Team checks: season & DB highs
   const findBest = (list, getter) => {
     let bestVal = null;
     let bestGame = null;
@@ -519,7 +586,9 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
   };
 
   const formatRef = (refGame) =>
-    refGame ? `${refGame.displayDate} ${formatOpponentLabel(refGame.opponent, refGame.locationType)}` : '';
+    refGame
+      ? `${refGame.displayDate} ${formatOpponentLabel(refGame.opponent, refGame.locationType)}`
+      : '';
 
   if (baseGames.length >= 2) {
     for (const chk of TEAM_HIGH_CHECKS) {
@@ -583,11 +652,119 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
       }
     }
 
-    // Team scoring margin & complete-game low checks (avoid false "0 allowed" mid-game)
+    // Quarter-by-quarter team scoring highs (min 18 pts to avoid early-quarter noise)
+    const liveQs = liveGame.targetLinescore?.quarters || [];
+    const qLabels = ['1st quarter', '2nd quarter', '3rd quarter', '4th quarter'];
+    for (let i = 0; i < Math.min(4, liveQs.length); i++) {
+      const curQ = Number(liveQs[i] || 0);
+      if (curQ < 18) continue;
+      const getQ = (gg) => {
+        const arr = gg.targetLinescore?.quarters || [];
+        return arr[i] !== undefined ? Number(arr[i]) : null;
+      };
+      const dbBestQ = findBest(baseGames, getQ);
+      const snBestQ = findBest(seasonGames, getQ);
+
+      if (baseGames.length >= 5 && dbBestQ.val !== null && curQ > dbBestQ.val) {
+        alerts.push({
+          id: `team_dbhigh_q${i + 1}`,
+          category: 'team',
+          scope: 'team',
+          severity: 'record',
+          player: 'TEAM',
+          uni: 'GC',
+          badge: `Q${i + 1} DB HIGH`,
+          headline: `Highest-scoring ${qLabels[i]} in DB: ${curQ} pts`,
+          detail: `Breaks prior Q${i + 1} DB high of ${dbBestQ.val} (${formatRef(dbBestQ.game)}).`,
+          analystNote: `Compare against all quarters in the "Best Since..." tab.`,
+        });
+      } else if (seasonGames.length >= 2 && snBestQ.val !== null && curQ > snBestQ.val) {
+        alerts.push({
+          id: `team_snhigh_q${i + 1}`,
+          category: 'team',
+          scope: 'team',
+          severity: 'season',
+          player: 'TEAM',
+          uni: 'GC',
+          badge: `Q${i + 1} SEASON HIGH`,
+          headline: `Highest-scoring ${qLabels[i]} of ${liveSeason}: ${curQ} pts`,
+          detail: `Passes prior Q${i + 1} season high of ${snBestQ.val} (${formatRef(snBestQ.game)}).`,
+          analystNote: dbBestQ.val ? `Database Q${i + 1} high is ${dbBestQ.val} (${formatRef(dbBestQ.game)}).` : '',
+        });
+      } else if (baseGames.length >= 5 && dbBestQ.val !== null && curQ === dbBestQ.val) {
+        alerts.push({
+          id: `team_dbtie_q${i + 1}`,
+          category: 'team',
+          scope: 'team',
+          severity: 'tie',
+          player: 'TEAM',
+          uni: 'GC',
+          badge: `TIED Q${i + 1} DB HIGH`,
+          headline: `Ties DB high for ${qLabels[i]}: ${curQ} pts`,
+          detail: `Matches ${dbBestQ.val} (${formatRef(dbBestQ.game)}).`,
+          analystNote: `Use "Best Since..." for full quarter history.`,
+        });
+      }
+    }
+
+    // Half-by-half team scoring highs (min 35 pts to avoid partial-half noise)
+    const halfDefs = [
+      { id: 'h1', label: '1H', name: '1st half', idx: [0, 1] },
+      { id: 'h2', label: '2H', name: '2nd half', idx: [2, 3] },
+    ];
+    for (const h of halfDefs) {
+      const [i1, i2] = h.idx;
+      if (liveQs[i1] === undefined || liveQs[i2] === undefined) continue;
+      const curH = Number(liveQs[i1] || 0) + Number(liveQs[i2] || 0);
+      if (curH < 35) continue;
+      const getH = (gg) => {
+        const arr = gg.targetLinescore?.quarters || [];
+        if (arr[i1] === undefined || arr[i2] === undefined) return null;
+        return Number(arr[i1] || 0) + Number(arr[i2] || 0);
+      };
+      const dbBestH = findBest(baseGames, getH);
+      const snBestH = findBest(seasonGames, getH);
+
+      if (baseGames.length >= 5 && dbBestH.val !== null && curH > dbBestH.val) {
+        alerts.push({
+          id: `team_dbhigh_${h.id}`,
+          category: 'team',
+          scope: 'team',
+          severity: 'record',
+          player: 'TEAM',
+          uni: 'GC',
+          badge: `${h.label} DB HIGH`,
+          headline: `Highest-scoring ${h.name} in DB: ${curH} pts`,
+          detail: `Breaks prior ${h.label} DB high of ${dbBestH.val} (${formatRef(dbBestH.game)}).`,
+          analystNote: `Check "Best Since..." for any half.`,
+        });
+      } else if (seasonGames.length >= 2 && snBestH.val !== null && curH > snBestH.val) {
+        alerts.push({
+          id: `team_snhigh_${h.id}`,
+          category: 'team',
+          scope: 'team',
+          severity: 'season',
+          player: 'TEAM',
+          uni: 'GC',
+          badge: `${h.label} SEASON HIGH`,
+          headline: `Highest-scoring ${h.name} of ${liveSeason}: ${curH} pts`,
+          detail: `Passes prior ${h.label} season high of ${snBestH.val} (${formatRef(snBestH.game)}).`,
+          analystNote: dbBestH.val ? `Database ${h.label} high is ${dbBestH.val}.` : '',
+        });
+      }
+    }
+
+    // Complete-game margin & low checks
     if (liveGame.isComplete) {
       const curMargin = Number(liveGame.targetScore || 0) - Number(liveGame.oppScore || 0);
-      const dbBestMargin = findBest(baseGames, (gg) => Number(gg.targetScore || 0) - Number(gg.oppScore || 0));
-      const snBestMargin = findBest(seasonGames, (gg) => Number(gg.targetScore || 0) - Number(gg.oppScore || 0));
+      const dbBestMargin = findBest(
+        baseGames,
+        (gg) => Number(gg.targetScore || 0) - Number(gg.oppScore || 0)
+      );
+      const snBestMargin = findBest(
+        seasonGames,
+        (gg) => Number(gg.targetScore || 0) - Number(gg.oppScore || 0)
+      );
       if (curMargin > 0) {
         if (baseGames.length >= 5 && dbBestMargin.val !== null && curMargin > dbBestMargin.val) {
           alerts.push({
@@ -655,7 +832,7 @@ function buildAlerts(liveEntry, historicalPlayerGames, historicalGames, currentS
       }
     }
 
-    // Team FG% / 3P% / FT% highs (with live attempt floors so 1-1 doesn't trigger)
+    // Team FG% / 3P% / FT% highs (with live attempt floors)
     const pctChecks = [
       { key: 'fgPct', label: 'FG%', name: 'field-goal %', minAtt: 25, get: (gg) => pctValue(gg.targetTotals?.fgm, gg.targetTotals?.fga, 25) },
       { key: 'fg3Pct', label: '3P%', name: '3-point %', minAtt: 10, get: (gg) => pctValue(gg.targetTotals?.fgm3, gg.targetTotals?.fga3, 10) },
@@ -722,11 +899,11 @@ export default function PillarLiveCheck({
 
   // Live feed state
   const [feedUrl, setFeedUrl] = useState(DEFAULT_SIDEARM_XML_URL);
-  const [pollSeconds, setPollSeconds] = useState(0); // 0 = Off
-  const [mode, setMode] = useState('pbp'); // 'pbp' | 'analyst'
+  const [pollSeconds, setPollSeconds] = useState(0);
+  const [mode, setMode] = useState('pbp');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [targetSide, setTargetSide] = useState('AUTO'); // 'AUTO' | 'H' | 'V'
+  const [targetSide, setTargetSide] = useState('AUTO');
   const [rawXml, setRawXml] = useState('');
   const [rawFileName, setRawFileName] = useState('live.xml');
   const [liveEntry, setLiveEntry] = useState(null);
@@ -738,12 +915,15 @@ export default function PillarLiveCheck({
   const fileInputRef = useRef(null);
 
   // Best Since... state
+  const [bsEntity, setBsEntity] = useState('team'); // 'team' | 'player'
   const [bsSide, setBsSide] = useState('for'); // 'for' | 'against' | 'margin'
   const [bsMetric, setBsMetric] = useState('pts');
-  const [bsPeriod, setBsPeriod] = useState('GAME'); // 'GAME' | 'ANY_Q' | 'Q1'..'Q4' | 'ANY_H' | 'H1' | 'H2'
-  const [bsDirection, setBsDirection] = useState('most'); // 'most' | 'fewest'
+  const [bsPlayerMetric, setBsPlayerMetric] = useState('pts');
+  const [bsPlayerKey, setBsPlayerKey] = useState('ALL');
+  const [bsPeriod, setBsPeriod] = useState('GAME');
+  const [bsDirection, setBsDirection] = useState('most');
   const [bsTarget, setBsTarget] = useState('');
-  const [bsLocFilter, setBsLocFilter] = useState('ALL'); // 'ALL' | 'H' | 'A' | 'N'
+  const [bsLocFilter, setBsLocFilter] = useState('ALL');
   const [bsConfOnly, setBsConfOnly] = useState(false);
   const [bsOppFilter, setBsOppFilter] = useState('');
   const [bsExcludeLive, setBsExcludeLive] = useState(true);
@@ -754,7 +934,25 @@ export default function PillarLiveCheck({
     [liveEntry, playerGames, games, currentSeason]
   );
 
-  // Track alert retractions across live refreshes (stat corrections)
+  // Lookup map of games by ID (for conference flags on player game logs)
+  const gamesById = useMemo(() => {
+    const map = new Map();
+    for (const gg of games) map.set(gg.gameId, gg);
+    return map;
+  }, [games]);
+
+  // Unique players for Best Since player dropdown
+  const uniquePlayers = useMemo(() => {
+    const map = new Map();
+    for (const pg of playerGames) {
+      if (pg.isTeam || pg.isTargetTeam === false || !pg.playerKey) continue;
+      if (!map.has(pg.playerKey)) {
+        map.set(pg.playerKey, { key: pg.playerKey, name: pg.name || pg.playerKey });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [playerGames]);
+
   useEffect(() => {
     const prev = prevAlertMapRef.current;
     const nextMap = new Map(alerts.map((a) => [a.id, a]));
@@ -772,7 +970,6 @@ export default function PillarLiveCheck({
     prevAlertMapRef.current = nextMap;
   }, [alerts]);
 
-  // Tick for stale-feed warning
   useEffect(() => {
     if (!pollSeconds) return;
     const t = setInterval(() => setNowTick(Date.now()), 5000);
@@ -811,7 +1008,6 @@ export default function PillarLiveCheck({
     }
   }
 
-  // Polling timer
   useEffect(() => {
     if (!pollSeconds) return;
     const timer = setInterval(() => {
@@ -886,38 +1082,43 @@ export default function PillarLiveCheck({
   const qCount = g ? Math.max(4, g.targetLinescore?.quarters?.length || 4) : 4;
   const otCount = g ? g.otCount || 0 : 0;
 
-  // Best Since... derived metadata & query
-  const activeMetricMeta = useMemo(
-    () => BEST_SINCE_METRICS.find((m) => m.id === bsMetric) || BEST_SINCE_METRICS[0],
+  // Best Since... derived metadata
+  const activeTeamMetricMeta = useMemo(
+    () => BEST_SINCE_TEAM_METRICS.find((m) => m.id === bsMetric) || BEST_SINCE_TEAM_METRICS[0],
     [bsMetric]
   );
+  const activePlayerMetricMeta = useMemo(
+    () => BEST_SINCE_PLAYER_METRICS.find((m) => m.id === bsPlayerMetric) || BEST_SINCE_PLAYER_METRICS[0],
+    [bsPlayerMetric]
+  );
+  const activeMetricMeta = bsEntity === 'player' ? activePlayerMetricMeta : activeTeamMetricMeta;
 
-  const availableMetrics = useMemo(
+  const availableTeamMetrics = useMemo(
     () =>
       bsSide === 'margin'
-        ? BEST_SINCE_METRICS.filter((m) => m.supportsMargin)
-        : BEST_SINCE_METRICS,
+        ? BEST_SINCE_TEAM_METRICS.filter((m) => m.supportsMargin)
+        : BEST_SINCE_TEAM_METRICS,
     [bsSide]
   );
 
   useEffect(() => {
-    if (bsSide === 'margin' && !activeMetricMeta.supportsMargin) {
+    if (bsSide === 'margin' && !activeTeamMetricMeta.supportsMargin) {
       setBsMetric('pts');
     }
-  }, [bsSide, activeMetricMeta.supportsMargin]);
+  }, [bsSide, activeTeamMetricMeta.supportsMargin]);
 
   useEffect(() => {
-    if (!activeMetricMeta.supportsPeriods && bsPeriod !== 'GAME') {
+    if (!activeTeamMetricMeta.supportsPeriods && bsPeriod !== 'GAME') {
       setBsPeriod('GAME');
     }
-  }, [activeMetricMeta.supportsPeriods, bsPeriod]);
+  }, [activeTeamMetricMeta.supportsPeriods, bsPeriod]);
 
   function fillTargetFromLive(overrideMetric, overrideSide, overridePeriod) {
     if (!g) return;
     const mId = overrideMetric || bsMetric;
     const s = overrideSide || bsSide;
     const p = overridePeriod || bsPeriod;
-    const meta = BEST_SINCE_METRICS.find((m) => m.id === mId) || BEST_SINCE_METRICS[0];
+    const meta = BEST_SINCE_TEAM_METRICS.find((m) => m.id === mId) || BEST_SINCE_TEAM_METRICS[0];
     const cands = getGameMetricCandidates(g, mId, s, p);
     if (cands.length === 0) return;
     const chosen =
@@ -929,14 +1130,36 @@ export default function PillarLiveCheck({
     } else {
       setBsTarget(String(chosen.val));
     }
+    setBsEntity('team');
     if (overrideMetric) setBsMetric(overrideMetric);
     if (overrideSide) setBsSide(overrideSide);
     if (overridePeriod) setBsPeriod(overridePeriod);
   }
 
+  function fillPlayerFromLive(playerObj, metricId) {
+    const meta = BEST_SINCE_PLAYER_METRICS.find((m) => m.id === metricId) || BEST_SINCE_PLAYER_METRICS[0];
+    setBsEntity('player');
+    setBsPlayerMetric(metricId);
+    setBsPlayerKey(playerObj ? playerObj.playerKey : 'ALL');
+    setBsDirection('most');
+    if (meta.isMilestone) {
+      setBsTarget('');
+      return;
+    }
+    if (!playerObj) return;
+    const info = getPlayerMetricInfo(playerObj, metricId);
+    if (!info) return;
+    if (meta.isPct) {
+      setBsTarget((info.val * 100).toFixed(1));
+    } else {
+      setBsTarget(String(info.val));
+    }
+  }
+
   const bestSinceResult = useMemo(() => {
     const rawTrim = String(bsTarget ?? '').trim();
-    const hasThreshold = rawTrim !== '';
+    const isMilestone = bsEntity === 'player' && activePlayerMetricMeta.isMilestone;
+    const hasThreshold = !isMilestone && rawTrim !== '';
     const parsedNum = hasThreshold
       ? activeMetricMeta.isPct
         ? parsePctThreshold(rawTrim)
@@ -948,6 +1171,147 @@ export default function PillarLiveCheck({
     }
 
     const oppNeedle = bsOppFilter.trim().toLowerCase();
+
+    if (bsEntity === 'player') {
+      const targetLogs = [...playerGames]
+        .filter((pg) => {
+          if (pg.isTeam || pg.isTargetTeam === false || (pg.gp || 0) === 0) return false;
+          if (bsExcludeLive && g?.gameId && pg.gameId === g.gameId) return false;
+          if (bsPlayerKey !== 'ALL' && pg.playerKey !== bsPlayerKey) return false;
+          if (bsLocFilter !== 'ALL' && pg.locationType !== bsLocFilter) return false;
+          if (oppNeedle && !String(pg.opponent || '').toLowerCase().includes(oppNeedle)) return false;
+          if (bsConfOnly) {
+            const parentGame = gamesById.get(pg.gameId);
+            if (!parentGame?.isConference) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
+
+      // Track unique games checked for "X games ago"
+      const uniqueGameDates = [];
+      const gameIdxMap = new Map();
+      for (const pg of targetLogs) {
+        if (!gameIdxMap.has(pg.gameId)) {
+          uniqueGameDates.push(pg.gameId);
+          gameIdxMap.set(pg.gameId, uniqueGameDates.length);
+        }
+      }
+
+      const matches = [];
+      for (const pg of targetLogs) {
+        const info = getPlayerMetricInfo(pg, bsPlayerMetric);
+        if (!info) continue;
+        const parentGame = gamesById.get(pg.gameId);
+        if (isMilestone) {
+          matches.push({
+            id: pg.id,
+            player: pg.name,
+            uni: pg.uni,
+            game: parentGame || {
+              gameId: pg.gameId,
+              displayDate: pg.displayDate,
+              season: pg.season,
+              opponent: pg.opponent,
+              locationType: pg.locationType,
+              result: '',
+              targetScore: '',
+              oppScore: '',
+              isConference: false,
+            },
+            periodLabel: info.detail,
+            val: info.val,
+            gamesAgo: gameIdxMap.get(pg.gameId),
+          });
+        } else if (!hasThreshold) {
+          matches.push({
+            id: pg.id,
+            player: pg.name,
+            uni: pg.uni,
+            game: parentGame || {
+              gameId: pg.gameId,
+              displayDate: pg.displayDate,
+              season: pg.season,
+              opponent: pg.opponent,
+              locationType: pg.locationType,
+              result: '',
+              targetScore: '',
+              oppScore: '',
+              isConference: false,
+            },
+            periodLabel: info.detail,
+            val: info.val,
+            gamesAgo: gameIdxMap.get(pg.gameId),
+          });
+        } else {
+          const hit =
+            bsDirection === 'fewest' ? info.val <= parsedNum : info.val >= parsedNum;
+          if (hit) {
+            matches.push({
+              id: pg.id,
+              player: pg.name,
+              uni: pg.uni,
+              game: parentGame || {
+                gameId: pg.gameId,
+                displayDate: pg.displayDate,
+                season: pg.season,
+                opponent: pg.opponent,
+                locationType: pg.locationType,
+                result: '',
+                targetScore: '',
+                oppScore: '',
+                isConference: false,
+              },
+              periodLabel: info.detail,
+              val: info.val,
+              gamesAgo: gameIdxMap.get(pg.gameId),
+            });
+          }
+        }
+      }
+
+      if (!isMilestone && !hasThreshold) {
+        matches.sort((a, b) => (bsDirection === 'fewest' ? a.val - b.val : b.val - a.val));
+      }
+
+      const earliestLog = targetLogs.length > 0 ? targetLogs[targetLogs.length - 1] : null;
+      const mostRecentMatch = matches[0] || null;
+      const whoLabel =
+        bsPlayerKey === 'ALL'
+          ? 'a Bullet'
+          : uniquePlayers.find((p) => p.key === bsPlayerKey)?.name || 'this player';
+
+      let broadcastNote = '';
+      if (mostRecentMatch && (hasThreshold || isMilestone)) {
+        const m = mostRecentMatch;
+        const oppStr = formatOpponentLabel(m.game.opponent, m.game.locationType);
+        const valStr = formatMetricVal(m.val, activePlayerMetricMeta, 'for');
+        const scorePart = m.game.result ? ` (${m.game.result}, ${m.game.targetScore}-${m.game.oppScore})` : '';
+        if (isMilestone) {
+          broadcastNote = `Last ${activePlayerMetricMeta.short.toLowerCase()} by ${whoLabel}: ${m.player} (${m.periodLabel}) on ${m.game.displayDate} ${oppStr}${scorePart}.`;
+        } else {
+          const threshStr = formatMetricVal(parsedNum, activePlayerMetricMeta, 'for');
+          const opWord = bsDirection === 'fewest' ? 'or fewer' : 'or more';
+          broadcastNote = `Last time ${whoLabel} had ${threshStr} ${opWord} ${activePlayerMetricMeta.short}: ${m.player} (${valStr}) on ${m.game.displayDate} ${oppStr}${scorePart}.`;
+        }
+      } else if (hasThreshold || isMilestone) {
+        broadcastNote = `No prior matching ${activePlayerMetricMeta.short} game for ${whoLabel} in database${earliestLog ? ` (since ${earliestLog.displayDate})` : ''}.`;
+      }
+
+      return {
+        error: '',
+        hasThreshold: hasThreshold || isMilestone,
+        isMilestone,
+        threshold: parsedNum,
+        matches,
+        mostRecentMatch,
+        earliestDate: earliestLog?.displayDate || '',
+        totalChecked: uniqueGameDates.length,
+        broadcastNote,
+      };
+    }
+
+    // TEAM MODE
     const sorted = [...games]
       .filter((gg) => {
         if (bsExcludeLive && g?.gameId && gg.gameId === g.gameId) return false;
@@ -959,7 +1323,8 @@ export default function PillarLiveCheck({
       .sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
 
     const matches = [];
-    for (const gg of sorted) {
+    for (let gi = 0; gi < sorted.length; gi++) {
+      const gg = sorted[gi];
       const cands = getGameMetricCandidates(gg, bsMetric, bsSide, bsPeriod);
       if (cands.length === 0) continue;
 
@@ -968,19 +1333,23 @@ export default function PillarLiveCheck({
           bsDirection === 'fewest'
             ? cands.reduce((a, b) => (b.val < a.val ? b : a))
             : cands.reduce((a, b) => (b.val > a.val ? b : a));
-        matches.push({ game: gg, periodLabel: bestCand.label, val: bestCand.val });
+        matches.push({ id: gg.gameId, game: gg, periodLabel: bestCand.label, val: bestCand.val });
       } else {
         const qualifying = cands.filter((c) =>
           bsDirection === 'fewest' ? c.val <= parsedNum : c.val >= parsedNum
         );
         if (qualifying.length > 0) {
-          // Pick the best qualifying period in that game
           const bestCand =
             bsDirection === 'fewest'
               ? qualifying.reduce((a, b) => (b.val < a.val ? b : a))
               : qualifying.reduce((a, b) => (b.val > a.val ? b : a));
-          const gamesAgo = sorted.indexOf(gg) + 1;
-          matches.push({ game: gg, periodLabel: bestCand.label, val: bestCand.val, gamesAgo });
+          matches.push({
+            id: gg.gameId,
+            game: gg,
+            periodLabel: bestCand.label,
+            val: bestCand.val,
+            gamesAgo: gi + 1,
+          });
         }
       }
     }
@@ -990,7 +1359,7 @@ export default function PillarLiveCheck({
     }
 
     const earliestGame = sorted.length > 0 ? sorted[sorted.length - 1] : null;
-    const mostRecentMatch = hasThreshold ? matches[0] || null : matches[0] || null;
+    const mostRecentMatch = matches[0] || null;
 
     const sideLabel =
       bsSide === 'for' ? 'Gettysburg' : bsSide === 'against' ? 'opponent' : 'margin';
@@ -1015,28 +1384,31 @@ export default function PillarLiveCheck({
     if (mostRecentMatch && hasThreshold) {
       const m = mostRecentMatch;
       const oppStr = formatOpponentLabel(m.game.opponent, m.game.locationType);
-      const valStr = formatMetricVal(m.val, activeMetricMeta, bsSide);
+      const valStr = formatMetricVal(m.val, activeTeamMetricMeta, bsSide);
       const hitPeriod = bsPeriod.startsWith('ANY_') ? ` (${m.periodLabel})` : '';
-      broadcastNote = `${dirLabel} ${activeMetricMeta.short} (${sideLabel}) ${periodPhrase} since ${valStr}${hitPeriod} on ${m.game.displayDate} ${oppStr} (${m.game.result}, ${m.game.targetScore}-${m.game.oppScore}).`;
+      broadcastNote = `${dirLabel} ${activeTeamMetricMeta.short} (${sideLabel}) ${periodPhrase} since ${valStr}${hitPeriod} on ${m.game.displayDate} ${oppStr} (${m.game.result}, ${m.game.targetScore}-${m.game.oppScore}).`;
     } else if (hasThreshold) {
-      const threshStr = formatMetricVal(parsedNum, activeMetricMeta, bsSide);
-      broadcastNote = `${threshStr} ${activeMetricMeta.short} (${sideLabel}) ${periodPhrase}: no prior match in database${earliestGame ? ` (since ${earliestGame.displayDate})` : ''}.`;
+      const threshStr = formatMetricVal(parsedNum, activeTeamMetricMeta, bsSide);
+      broadcastNote = `${threshStr} ${activeTeamMetricMeta.short} (${sideLabel}) ${periodPhrase}: no prior match in database${earliestGame ? ` (since ${earliestGame.displayDate})` : ''}.`;
     }
 
     return {
       error: '',
       hasThreshold,
+      isMilestone: false,
       threshold: parsedNum,
       matches,
       mostRecentMatch,
-      earliestGame,
+      earliestDate: earliestGame?.displayDate || '',
       totalChecked: sorted.length,
       broadcastNote,
     };
   }, [
-    games,
+    bsEntity,
     bsTarget,
     bsMetric,
+    bsPlayerMetric,
+    bsPlayerKey,
     bsSide,
     bsPeriod,
     bsDirection,
@@ -1044,7 +1416,13 @@ export default function PillarLiveCheck({
     bsConfOnly,
     bsOppFilter,
     bsExcludeLive,
+    games,
+    playerGames,
+    gamesById,
+    uniquePlayers,
     g?.gameId,
+    activeTeamMetricMeta,
+    activePlayerMetricMeta,
     activeMetricMeta,
   ]);
 
@@ -1102,12 +1480,12 @@ export default function PillarLiveCheck({
         </div>
       </div>
 
-      {/* FEED CONTROL BAR (shown on Live tab; compact status on Best Since if loaded) */}
+      {/* FEED CONTROL BAR */}
       {subTab === 'live' && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs font-semibold text-slate-600">
-              Poll SIDEARM/Genius XML or upload a snapshot to check player &amp; team highs live.
+              Poll SIDEARM/Genius XML or upload a snapshot to check player, team, quarter &amp; half highs live.
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-bold">
@@ -1236,7 +1614,7 @@ export default function PillarLiveCheck({
         </div>
       )}
 
-      {/* LIVE SCOREBUG (visible on Live tab when loaded) */}
+      {/* LIVE SCOREBUG */}
       {subTab === 'live' && g && (
         <div className="rounded-xl bg-[#083344] text-white border border-[#22d3ee]/30 shadow-lg overflow-hidden">
           <div className="px-4 py-2 bg-black/25 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1543,33 +1921,55 @@ export default function PillarLiveCheck({
       {subTab === 'best-since' && (
         <div className="space-y-5">
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-[#083344] flex items-center gap-1.5">
                   <History className="h-4 w-4" />
                   Manual &amp; Hybrid &ldquo;Best Since...&rdquo; Check
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Find the most recent game, half, or quarter matching a scoring or team stat threshold across {games.length} ingested games.
+                  Check team game/half/quarter marks or individual player single-game lines across{' '}
+                  {games.length} ingested games.
                 </p>
               </div>
-              {g && (
+
+              <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-bold shrink-0">
                 <button
                   type="button"
-                  onClick={() => fillTargetFromLive()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-100 border border-cyan-200 text-xs font-bold text-[#083344] cursor-pointer"
+                  onClick={() => {
+                    setBsEntity('team');
+                    setBsTarget('');
+                  }}
+                  className={`px-3.5 py-1.5 cursor-pointer transition ${
+                    bsEntity === 'team'
+                      ? 'bg-[#083344] text-[#22d3ee]'
+                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
                 >
-                  <Radio className="h-3.5 w-3.5 text-[#083344]" />
-                  Fill from Live XML ({g.targetTeamName} vs {g.opponent})
+                  Team
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBsEntity('player');
+                    setBsTarget('');
+                  }}
+                  className={`px-3.5 py-1.5 cursor-pointer transition ${
+                    bsEntity === 'player'
+                      ? 'bg-[#083344] text-[#22d3ee]'
+                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Individual Player
+                </button>
+              </div>
             </div>
 
             {/* QUICK-FILL PILLS FROM LIVE XML */}
-            {g && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
+            {g && bsEntity === 'team' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
                 <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">
-                  Quick Fill:
+                  Quick Fill (Live XML):
                 </span>
                 <button
                   type="button"
@@ -1638,90 +2038,214 @@ export default function PillarLiveCheck({
               </div>
             )}
 
-            {/* SELECTOR GRID */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Team / Side
-                </label>
-                <select
-                  value={bsSide}
-                  onChange={(e) => setBsSide(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
-                >
-                  <option value="for">For (Gettysburg)</option>
-                  <option value="against">Against (Opponent)</option>
-                  <option value="margin">Margin (GC − Opp)</option>
-                </select>
+            {g && bsEntity === 'player' && boxPlayers.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">
+                  Quick Fill (Live Box):
+                </span>
+                {boxPlayers.slice(0, 3).map((bp) => (
+                  <button
+                    key={`qp_${bp.id}`}
+                    type="button"
+                    onClick={() => fillPlayerFromLive(bp, 'pts')}
+                    className="px-2 py-1 rounded bg-slate-100 hover:bg-cyan-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                  >
+                    {bp.lastName || bp.name}: {bp.pts} pts
+                  </button>
+                ))}
+                {(() => {
+                  const topReb = [...boxPlayers].sort((a, b) => (b.treb || 0) - (a.treb || 0))[0];
+                  const topAst = [...boxPlayers].sort((a, b) => (b.ast || 0) - (a.ast || 0))[0];
+                  return (
+                    <>
+                      {topReb && topReb.treb > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => fillPlayerFromLive(topReb, 'treb')}
+                          className="px-2 py-1 rounded bg-slate-100 hover:bg-cyan-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                        >
+                          {topReb.lastName || topReb.name}: {topReb.treb} reb
+                        </button>
+                      )}
+                      {topAst && topAst.ast > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => fillPlayerFromLive(topAst, 'ast')}
+                          className="px-2 py-1 rounded bg-slate-100 hover:bg-cyan-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                        >
+                          {topAst.lastName || topAst.name}: {topAst.ast} ast
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
+            )}
 
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Stat Category
-                </label>
-                <select
-                  value={bsMetric}
-                  onChange={(e) => setBsMetric(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
-                >
-                  {availableMetrics.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
+            {/* SELECTOR GRID: TEAM vs PLAYER */}
+            {bsEntity === 'team' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Team / Side
+                  </label>
+                  <select
+                    value={bsSide}
+                    onChange={(e) => setBsSide(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
+                  >
+                    <option value="for">For (Gettysburg)</option>
+                    <option value="against">Against (Opponent)</option>
+                    <option value="margin">Margin (GC − Opp)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Stat Category
+                  </label>
+                  <select
+                    value={bsMetric}
+                    onChange={(e) => setBsMetric(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
+                  >
+                    {availableTeamMetrics.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Period Scope
+                  </label>
+                  <select
+                    value={bsPeriod}
+                    disabled={!activeTeamMetricMeta.supportsPeriods}
+                    onChange={(e) => setBsPeriod(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    {PERIOD_OPTIONS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Direction
+                  </label>
+                  <select
+                    value={bsDirection}
+                    onChange={(e) => setBsDirection(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
+                  >
+                    <option value="most">
+                      {bsSide === 'margin' ? 'Best / Largest (≥)' : 'Most / Highest (≥)'}
                     </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Period Scope
-                </label>
-                <select
-                  value={bsPeriod}
-                  disabled={!activeMetricMeta.supportsPeriods}
-                  onChange={(e) => setBsPeriod(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white disabled:bg-slate-100 disabled:text-slate-400"
-                >
-                  {PERIOD_OPTIONS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
+                    <option value="fewest">
+                      {bsSide === 'margin' ? 'Worst / Lowest (≤)' : 'Fewest / Lowest (≤)'}
                     </option>
-                  ))}
-                </select>
-              </div>
+                  </select>
+                </div>
 
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Direction
-                </label>
-                <select
-                  value={bsDirection}
-                  onChange={(e) => setBsDirection(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
-                >
-                  <option value="most">
-                    {bsSide === 'margin' ? 'Best / Largest (≥)' : 'Most / Highest (≥)'}
-                  </option>
-                  <option value="fewest">
-                    {bsSide === 'margin' ? 'Worst / Lowest (≤)' : 'Fewest / Lowest (≤)'}
-                  </option>
-                </select>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Value {activeTeamMetricMeta.isPct ? '(e.g. 55 or .550)' : '(blank = top list)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={bsTarget}
+                    onChange={(e) => setBsTarget(e.target.value)}
+                    placeholder={activeTeamMetricMeta.isPct ? '50.0' : 'e.g. 80'}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold text-[#083344]"
+                  />
+                </div>
               </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Player
+                  </label>
+                  <select
+                    value={bsPlayerKey}
+                    onChange={(e) => setBsPlayerKey(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
+                  >
+                    <option value="ALL">Any Player (Program)</option>
+                    {uniquePlayers.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Value {activeMetricMeta.isPct ? '(e.g. 55 or .550)' : '(blank = top list)'}
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={bsTarget}
-                  onChange={(e) => setBsTarget(e.target.value)}
-                  placeholder={activeMetricMeta.isPct ? '50.0' : 'e.g. 80'}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold text-[#083344]"
-                />
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Stat Category
+                  </label>
+                  <select
+                    value={bsPlayerMetric}
+                    onChange={(e) => setBsPlayerMetric(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
+                  >
+                    {BEST_SINCE_PLAYER_METRICS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Direction
+                  </label>
+                  <select
+                    value={bsDirection}
+                    disabled={activePlayerMetricMeta.isMilestone}
+                    onChange={(e) => setBsDirection(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="most">Most / Highest (≥)</option>
+                    <option value="fewest">Fewest / Lowest (≤)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Value{' '}
+                    {activePlayerMetricMeta.isMilestone
+                      ? '(auto)'
+                      : activePlayerMetricMeta.isPct
+                        ? '(e.g. 65 or .650)'
+                        : '(blank = top list)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    disabled={activePlayerMetricMeta.isMilestone}
+                    value={activePlayerMetricMeta.isMilestone ? '' : bsTarget}
+                    onChange={(e) => setBsTarget(e.target.value)}
+                    placeholder={
+                      activePlayerMetricMeta.isMilestone
+                        ? 'N/A'
+                        : activePlayerMetricMeta.isPct
+                          ? '60.0'
+                          : 'e.g. 20'
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold text-[#083344] disabled:bg-slate-100 disabled:text-slate-400"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             {/* OPTIONAL FILTERS */}
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 text-xs">
@@ -1793,11 +2317,24 @@ export default function PillarLiveCheck({
                         : `Database ${bsDirection === 'fewest' ? 'Low' : 'High'}`}
                     </div>
                     <div className="text-xl font-black mt-1 tabular-nums">
-                      {formatMetricVal(bestSinceResult.mostRecentMatch.val, activeMetricMeta, bsSide)}{' '}
-                      <span className="text-base font-semibold text-cyan-200">
-                        {activeMetricMeta.short}
-                        {bsPeriod.startsWith('ANY_') ? ` (${bestSinceResult.mostRecentMatch.periodLabel})` : ''}
-                      </span>
+                      {bsEntity === 'player' && bestSinceResult.mostRecentMatch.player && (
+                        <span className="text-cyan-200 font-bold mr-2">
+                          {bestSinceResult.mostRecentMatch.player}:
+                        </span>
+                      )}
+                      {formatMetricVal(
+                        bestSinceResult.mostRecentMatch.val,
+                        activeMetricMeta,
+                        bsEntity === 'team' ? bsSide : 'for'
+                      )}{' '}
+                      {!bestSinceResult.isMilestone && (
+                        <span className="text-base font-semibold text-cyan-200">
+                          {activeMetricMeta.short}
+                          {bsEntity === 'team' && bsPeriod.startsWith('ANY_')
+                            ? ` (${bestSinceResult.mostRecentMatch.periodLabel})`
+                            : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="text-sm text-cyan-100 mt-0.5">
                       {bestSinceResult.mostRecentMatch.game.displayDate}{' '}
@@ -1805,16 +2342,21 @@ export default function PillarLiveCheck({
                       {formatOpponentLabel(
                         bestSinceResult.mostRecentMatch.game.opponent,
                         bestSinceResult.mostRecentMatch.game.locationType
-                      )}{' '}
-                      &bull; {bestSinceResult.mostRecentMatch.game.result},{' '}
-                      {bestSinceResult.mostRecentMatch.game.targetScore}-
-                      {bestSinceResult.mostRecentMatch.game.oppScore}
+                      )}
+                      {bestSinceResult.mostRecentMatch.game.result
+                        ? ` • ${bestSinceResult.mostRecentMatch.game.result}, ${bestSinceResult.mostRecentMatch.game.targetScore}-${bestSinceResult.mostRecentMatch.game.oppScore}`
+                        : ''}
                       {bestSinceResult.hasThreshold && bestSinceResult.mostRecentMatch.gamesAgo
                         ? ` • ${bestSinceResult.mostRecentMatch.gamesAgo} game${
                             bestSinceResult.mostRecentMatch.gamesAgo === 1 ? '' : 's'
                           } ago`
                         : ''}
                     </div>
+                    {bsEntity === 'player' && bestSinceResult.mostRecentMatch.periodLabel && (
+                      <div className="text-xs text-cyan-200/80 mt-0.5">
+                        Line: {bestSinceResult.mostRecentMatch.periodLabel}
+                      </div>
+                    )}
                   </div>
 
                   {bestSinceResult.broadcastNote && (
@@ -1838,12 +2380,15 @@ export default function PillarLiveCheck({
                   )}
                 </div>
                 <div className="text-[11px] text-cyan-200/70 pt-1">
-                  {bestSinceResult.matches.length} matching game
-                  {bestSinceResult.matches.length === 1 ? '' : 's'} out of{' '}
-                  {bestSinceResult.totalChecked} checked
-                  {bestSinceResult.earliestGame
-                    ? ` (earliest: ${bestSinceResult.earliestGame.displayDate})`
-                    : ''}.
+                  {bestSinceResult.matches.length} matching{' '}
+                  {bsEntity === 'player' ? 'performance' : 'game'}
+                  {bestSinceResult.matches.length === 1 ? '' : 's'} across{' '}
+                  {bestSinceResult.totalChecked} game
+                  {bestSinceResult.totalChecked === 1 ? '' : 's'} checked
+                  {bestSinceResult.earliestDate
+                    ? ` (earliest: ${bestSinceResult.earliestDate})`
+                    : ''}
+                  .
                 </div>
               </>
             ) : (
@@ -1853,8 +2398,8 @@ export default function PillarLiveCheck({
                 </div>
                 <div className="text-sm text-cyan-100">
                   Checked {bestSinceResult.totalChecked} games
-                  {bestSinceResult.earliestGame
-                    ? ` dating back to ${bestSinceResult.earliestGame.displayDate}`
+                  {bestSinceResult.earliestDate
+                    ? ` dating back to ${bestSinceResult.earliestDate}`
                     : ''}{' '}
                   — nothing met this threshold.
                 </div>
@@ -1862,13 +2407,16 @@ export default function PillarLiveCheck({
             )}
           </div>
 
-          {/* MATCHING GAMES TABLE */}
+          {/* MATCHING TABLE */}
           {bestSinceResult.matches.length > 0 && (
             <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
               <h4 className="text-xs font-bold uppercase tracking-wider text-[#083344] mb-3">
                 {bestSinceResult.hasThreshold
-                  ? `All Matching Games (${bestSinceResult.matches.length})`
-                  : `Top / Ranked Games (${Math.min(bestSinceResult.matches.length, 25)} of ${bestSinceResult.matches.length})`}
+                  ? `All Matching ${bsEntity === 'player' ? 'Performances' : 'Games'} (${bestSinceResult.matches.length})`
+                  : `Top / Ranked ${bsEntity === 'player' ? 'Performances' : 'Games'} (${Math.min(
+                      bestSinceResult.matches.length,
+                      25
+                    )} of ${bestSinceResult.matches.length})`}
               </h4>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs border-collapse tabular-nums">
@@ -1876,16 +2424,21 @@ export default function PillarLiveCheck({
                     <tr className="border-b border-slate-200 uppercase text-slate-500">
                       <th className="py-2 px-2 text-left">Date</th>
                       <th className="py-2 px-2 text-left">Season</th>
+                      {bsEntity === 'player' && (
+                        <th className="py-2 px-2 text-left">Player</th>
+                      )}
                       <th className="py-2 px-2 text-left">Opponent</th>
                       <th className="py-2 px-2 text-center">Result</th>
-                      <th className="py-2 px-2 text-center">Period</th>
+                      <th className="py-2 px-2 text-center">
+                        {bsEntity === 'player' ? 'Line / Detail' : 'Period'}
+                      </th>
                       <th className="py-2 px-2 text-right">Value</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {bestSinceResult.matches.slice(0, 25).map((m, idx) => (
                       <tr
-                        key={`${m.game.gameId}_${m.periodLabel}_${idx}`}
+                        key={`${m.id}_${m.periodLabel}_${idx}`}
                         className={idx === 0 ? 'bg-cyan-50/50 font-semibold' : ''}
                       >
                         <td className="py-2 px-2 whitespace-nowrap text-slate-700">
@@ -1894,6 +2447,11 @@ export default function PillarLiveCheck({
                         <td className="py-2 px-2 whitespace-nowrap text-slate-500">
                           {m.game.season}
                         </td>
+                        {bsEntity === 'player' && (
+                          <td className="py-2 px-2 whitespace-nowrap font-semibold text-[#083344]">
+                            {m.player}
+                          </td>
+                        )}
                         <td className="py-2 px-2 text-slate-900">
                           {formatOpponentLabel(m.game.opponent, m.game.locationType)}
                           {m.game.isConference ? (
@@ -1903,18 +2461,30 @@ export default function PillarLiveCheck({
                           ) : null}
                         </td>
                         <td className="py-2 px-2 text-center whitespace-nowrap">
-                          <span
-                            className={`font-bold ${
-                              m.game.result === 'W' ? 'text-emerald-700' : 'text-rose-700'
-                            }`}
-                          >
-                            {m.game.result}
-                          </span>{' '}
-                          {m.game.targetScore}-{m.game.oppScore}
+                          {m.game.result ? (
+                            <>
+                              <span
+                                className={`font-bold ${
+                                  m.game.result === 'W' ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {m.game.result}
+                              </span>{' '}
+                              {m.game.targetScore}-{m.game.oppScore}
+                            </>
+                          ) : (
+                            '—'
+                          )}
                         </td>
-                        <td className="py-2 px-2 text-center text-slate-600">{m.periodLabel}</td>
-                        <td className="py-2 px-2 text-right font-extrabold text-[#083344]">
-                          {formatMetricVal(m.val, activeMetricMeta, bsSide)}
+                        <td className="py-2 px-2 text-center text-slate-600 whitespace-nowrap">
+                          {m.periodLabel}
+                        </td>
+                        <td className="py-2 px-2 text-right font-extrabold text-[#083344] whitespace-nowrap">
+                          {formatMetricVal(
+                            m.val,
+                            activeMetricMeta,
+                            bsEntity === 'team' ? bsSide : 'for'
+                          )}
                         </td>
                       </tr>
                     ))}
