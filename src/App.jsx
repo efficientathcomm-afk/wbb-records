@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Header from './components/Header.jsx';
 import LandingHub from './components/LandingHub.jsx';
 import BasketballIcon from './components/BasketballIcon.jsx';
@@ -18,7 +18,6 @@ import {
   restoreBackupJson,
   saveRosterList,
   saveSettings,
-  syncLocalToFirestore,
   updateSingleGame,
   upsertGamesBatch,
 } from './utils/storage.js';
@@ -30,25 +29,14 @@ export default function App() {
   const [playerGames, setPlayerGames] = useState([]);
   const [roster, setRoster] = useState([]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [selectedSeason, setSelectedSeason] = useState(DEFAULT_SETTINGS.currentSeason);
   const [storageSource, setStorageSource] = useState('localStorage');
-  const [syncError, setSyncError] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const [selectedPlayerKey, setSelectedPlayerKey] = useState(null);
   const [editingGame, setEditingGame] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState(null);
-
-  async function refreshData() {
-    const data = await loadAllData();
-    setGames(data.games);
-    setPlayerGames(data.playerGames);
-    setRoster(data.roster);
-    setSettings(data.settings);
-    setStorageSource(data.source);
-    setSyncError(data.syncError || null);
-    return data;
-  }
 
   useEffect(() => {
     let alive = true;
@@ -58,14 +46,24 @@ export default function App() {
       setPlayerGames(data.playerGames);
       setRoster(data.roster);
       setSettings(data.settings);
+      setSelectedSeason(data.settings.currentSeason || DEFAULT_SETTINGS.currentSeason);
       setStorageSource(data.source);
-      setSyncError(data.syncError || null);
       setLoading(false);
     });
     return () => {
       alive = false;
     };
   }, []);
+
+  const seasons = useMemo(() => {
+    const set = new Set();
+    if (settings.currentSeason) set.add(settings.currentSeason);
+    for (const g of games) {
+      if (g.season) set.add(g.season);
+    }
+    const sorted = Array.from(set).sort((a, b) => b.localeCompare(a));
+    return [...sorted, 'ALL'];
+  }, [games, settings.currentSeason]);
 
   function notify(message, tone = 'info') {
     setToast({ message, tone });
@@ -75,6 +73,11 @@ export default function App() {
   function handleSelectPlayer(playerKey) {
     setSelectedPlayerKey(playerKey);
     if (playerKey) setActivePillar('individual');
+  }
+
+  function handleSelectPillar(id) {
+    setActivePillar(id);
+    if (id !== 'individual') setSelectedPlayerKey(null);
   }
 
   async function handleSavePlayer(player) {
@@ -109,7 +112,6 @@ export default function App() {
     setGames(res.games);
     setPlayerGames(res.playerGames);
     if (res.syncError) {
-      setSyncError(res.syncError);
       notify(
         `Saved ${parsedEntries.length} game${parsedEntries.length === 1 ? '' : 's'} locally (Firestore sync failed)`,
         'warn'
@@ -138,9 +140,11 @@ export default function App() {
 
   async function handleSaveSettings(nextSettings) {
     setSettings(nextSettings);
+    if (nextSettings.currentSeason && selectedSeason !== 'ALL') {
+      setSelectedSeason(nextSettings.currentSeason);
+    }
     const res = await saveSettings(nextSettings);
     if (!res.ok) {
-      setSyncError(res.error || 'Settings sync failed');
       notify('Settings saved locally (Firestore sync failed)', 'warn');
     } else {
       notify('Settings saved');
@@ -153,6 +157,9 @@ export default function App() {
     setPlayerGames(restored.playerGames);
     setRoster(restored.roster);
     setSettings(restored.settings);
+    if (restored.settings.currentSeason) {
+      setSelectedSeason(restored.settings.currentSeason);
+    }
     notify(
       `Restored backup (${restored.games.length} games, ${restored.roster.length} players)`,
       'success'
@@ -165,29 +172,8 @@ export default function App() {
     notify('Reloaded 2026-27 Gettysburg roster (17 players)');
   }
 
-  async function handleSyncToFirestore() {
-    const res = await syncLocalToFirestore({ games, playerGames, roster, settings });
-    if (res.ok) {
-      setStorageSource('firebase');
-      setSyncError(null);
-      notify(`Pushed ${res.count} records to Firestore`, 'success');
-    } else {
-      setSyncError(res.error);
-      notify(res.error, 'warn');
-    }
-  }
-
-  async function handleRefreshFromFirestore() {
-    const data = await refreshData();
-    if (data.syncError) {
-      notify(`Firestore refresh failed: ${data.syncError}`, 'warn');
-    } else {
-      notify(
-        `Reloaded ${data.games.length} games & ${data.roster.length} players (${data.source === 'firebase' ? 'Firestore' : 'Local'})`,
-        'success'
-      );
-    }
-  }
+  const activeSeasonProp =
+    selectedSeason === 'ALL' ? settings.currentSeason : selectedSeason;
 
   if (loading) {
     return (
@@ -207,14 +193,11 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-100">
       <Header
         activePillar={activePillar}
-        onSelectPillar={(id) => {
-          setActivePillar(id);
-          if (id !== 'individual') setSelectedPlayerKey(null);
-        }}
+        onSelectPillar={handleSelectPillar}
         roster={roster}
         gamesCount={games.length}
         storageSource={storageSource}
-        currentSeason={settings.currentSeason}
+        currentSeason={activeSeasonProp}
         onSelectPlayer={handleSelectPlayer}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -222,19 +205,13 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activePillar === 'home' && (
           <LandingHub
+            seasons={seasons}
+            selectedSeason={selectedSeason}
+            setSelectedSeason={setSelectedSeason}
             games={games}
             playerGames={playerGames}
             roster={roster}
-            currentSeason={settings.currentSeason}
-            storageSource={storageSource}
-            syncError={syncError}
-            onSelectPillar={(id) => {
-              setActivePillar(id);
-              if (id !== 'individual') setSelectedPlayerKey(null);
-            }}
-            onSyncToFirestore={handleSyncToFirestore}
-            onRefreshFromFirestore={handleRefreshFromFirestore}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onSelectPillar={handleSelectPillar}
           />
         )}
 
@@ -242,7 +219,7 @@ export default function App() {
           <PillarRoster
             roster={roster}
             playerGames={playerGames}
-            currentSeason={settings.currentSeason}
+            currentSeason={activeSeasonProp}
             onSavePlayer={handleSavePlayer}
             onDeletePlayer={handleDeletePlayer}
             onBulkAddPlayers={handleBulkAddPlayers}
@@ -262,14 +239,14 @@ export default function App() {
         )}
 
         {activePillar === 'team' && (
-          <PillarTeamSplits games={games} currentSeason={settings.currentSeason} />
+          <PillarTeamSplits games={games} currentSeason={activeSeasonProp} />
         )}
 
         {activePillar === 'individual' && (
           <PillarIndividual
             roster={roster}
             playerGames={playerGames}
-            currentSeason={settings.currentSeason}
+            currentSeason={activeSeasonProp}
             selectedPlayerKey={selectedPlayerKey}
             onSelectPlayer={setSelectedPlayerKey}
           />
@@ -280,7 +257,7 @@ export default function App() {
             roster={roster}
             playerGames={playerGames}
             games={games}
-            currentSeason={settings.currentSeason}
+            currentSeason={activeSeasonProp}
           />
         )}
       </main>
