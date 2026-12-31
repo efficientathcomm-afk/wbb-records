@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
 import {
   ArrowRight,
-  BookOpen,
+  Database,
   FileUp,
-  Split,
-  TrendingUp,
+  Layers,
+  Radio,
+  Trophy,
   Upload,
   Users,
 } from 'lucide-react';
@@ -86,13 +87,13 @@ export default function LandingHub({
     {
       id: 'roster',
       step: 'PILLAR 1',
-      title: 'Roster & Bios',
-      subtitle: 'Player Directory, Class Years & Cross-Season Matching',
+      title: 'Master Data & Schedule',
+      subtitle: 'Roster, Schedule/Results & Season Rulesets',
       description:
-        'Manage jersey numbers, names, positions, heights, class years, hometowns, and high schools with quick-add and bulk roster sync.',
-      icon: Users,
-      metric: `${roster.length} Players${stats.activeCount ? ` • ${stats.activeCount} Active` : ''}`,
-      actionLabel: 'Open Roster',
+        'Manage roster bios, carry over returners, tag CC/Postseason/In-Season Tourneys on imported games, and configure Quarters vs. Halves.',
+      icon: Database,
+      metric: `${roster.length} Players • ${stats.totalGames} Games`,
+      actionLabel: 'Open Master Data',
     },
     {
       id: 'ingestion',
@@ -100,42 +101,42 @@ export default function LandingHub({
       title: 'XML Ingestion',
       subtitle: 'Genius Sports + PrestoSports Dual-Format Parser',
       description:
-        'Upload Genius Sports or PrestoSports box score XML files to parse game lines, quarters, team totals, and player stat lines into Firestore.',
+        'Upload box score XML files with collision-proof YYYY-MM-DD_XMLGAMEID keys into wbb_games and wbb_player_games.',
       icon: FileUp,
       metric: `${stats.totalGames} Games • ${stats.playerLines} Lines`,
       actionLabel: 'Open XML Ingestion',
     },
     {
-      id: 'team',
+      id: 'live',
       step: 'PILLAR 3',
-      title: 'Team & Splits',
-      subtitle: 'Record When Matrix, Superlatives & Last Time Reports',
+      title: 'Live Game Check',
+      subtitle: 'Broadcaster Board & Sidearm XML Polling',
       description:
-        'Track situational Record When splits, team single-game superlatives, Team Last Time benchmarks, and the full searchable GameData log.',
-      icon: Split,
-      metric: `${stats.w}-${stats.l} • CC ${stats.ccW}-${stats.ccL}`,
-      actionLabel: 'Open Team Splits',
+        'Pull live Sidearm/Genius XML feeds to auto-check Season/Career Highs, milestones, double-doubles, and DB record threats on air.',
+      icon: Radio,
+      metric: 'Sidearm 1.xml • Auto-Poll',
+      actionLabel: 'Open Live Check',
     },
     {
-      id: 'individual',
+      id: 'reports',
       step: 'PILLAR 4',
-      title: 'Individual Stats',
-      subtitle: 'Season/Career Totals, Highs (2x Ties) & Streaks',
+      title: 'Enhanced Reports',
+      subtitle: 'All 13 Legacy Google Sheets Reports + TSV',
       description:
-        'View season and career totals, Season & Career Highs with 2x tie formatting, superlatives, current/longest streaks, and player game logs.',
-      icon: TrendingUp,
-      metric: `${stats.playerLines} Season Lines`,
-      actionLabel: 'Open Individual Stats',
+        'Record When matrix, Team & Individual Superlatives, Last Time reports, Season/Career Highs (2x ties), Streaks, and TSV exports.',
+      icon: Layers,
+      metric: '13 TSV Reports Ready',
+      actionLabel: 'Open Enhanced Reports',
     },
     {
       id: 'records',
       step: 'PILLAR 5',
-      title: 'Record Book & TSV',
-      subtitle: 'All 13 Legacy TSV Exports & Top-25 Leaderboards',
+      title: 'Record Book & HTML',
+      subtitle: 'Game, Season, Career & Team Records',
       description:
-        'One-click tab-delimited copy and download for all 13 WBB InDesign reports plus Top-25 Season and Career record tables.',
-      icon: BookOpen,
-      metric: '13 TSV Reports • Top 25',
+        'Customizable Top 10/25/50/100 leaderboards (always including ties), category toggles, qualifiers, and Sidearm HTML export.',
+      icon: Trophy,
+      metric: 'Sidearm HTML Export',
       actionLabel: 'Open Record Book',
     },
   ];
@@ -205,11 +206,11 @@ export default function LandingHub({
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => onSelectPillar('roster')}
+            onClick={() => onSelectPillar('live')}
             className="inline-flex items-center gap-1.5 bg-[#083344] hover:bg-[#0e4f68] text-white text-xs font-bold px-3.5 py-2 rounded-md transition cursor-pointer"
           >
-            <Users className="h-3.5 w-3.5 text-[#22d3ee]" />
-            Manage Roster
+            <Radio className="h-3.5 w-3.5 text-[#22d3ee]" />
+            Live Check
           </button>
           <button
             type="button"
