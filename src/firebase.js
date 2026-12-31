@@ -1,5 +1,16 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore } from 'firebase/firestore';
+
+function createDb(firebaseApp) {
+  try {
+    return initializeFirestore(firebaseApp, {
+      experimentalAutoDetectLongPolling: true,
+    });
+  } catch {
+    // Fallback if Firestore was already initialized (e.g., Vite HMR)
+    return getFirestore(firebaseApp);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 1. Primary Sport Project (wbb-records: XML games, rosters, live check)
@@ -43,7 +54,7 @@ if (isFirebaseConfigured) {
   try {
     const existingDefault = getApps().find((a) => a.name === '[DEFAULT]');
     app = existingDefault || initializeApp(firebaseConfig);
-    db = getFirestore(app);
+    db = createDb(app);
   } catch (err) {
     initError = err?.message || String(err);
     console.warn('Firebase initialization failed; falling back to localStorage.', err);
@@ -94,7 +105,7 @@ if (isResultsFirebaseConfigured) {
   try {
     const existingResults = getApps().find((a) => a.name === 'results');
     resultsApp = existingResults || initializeApp(resultsFirebaseConfig, 'results');
-    resultsDb = getFirestore(resultsApp);
+    resultsDb = createDb(resultsApp);
   } catch (err) {
     resultsInitError = err?.message || String(err);
     console.warn('Shared Results Firebase initialization failed.', err);
