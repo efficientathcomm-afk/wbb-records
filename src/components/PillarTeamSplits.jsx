@@ -2,11 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
 import { formatOpponentLabel, formatPct } from '../utils/formatters.js';
 import {
-  computeRecordWhen,
   computeTeamLastTime,
   computeTeamSuperlatives,
 } from '../utils/reportsEngine.js';
 import {
+  buildRecordWhenThreeCol,
   buildRecordWhenTsv,
   buildTeamLastTimeTsv,
   buildTeamSuperlativesTsv,
@@ -21,17 +21,49 @@ const SUB_TABS = [
   { id: 'gamelog', label: 'GameData Log' },
 ];
 
-export default function PillarTeamSplits({ games, currentSeason = '2026-27' }) {
+export default function PillarTeamSplits({
+  games = [],
+  currentSeason = '2026-27',
+  currentCoach = 'Nate Davis',
+  allTimeGames = null,
+}) {
   const [tab, setTab] = useState('record_when');
   const [copiedId, setCopiedId] = useState(null);
+  const [selectedCoach, setSelectedCoach] = useState(currentCoach);
+
+  const coachOptions = useMemo(() => {
+    const source =
+      Array.isArray(allTimeGames) && allTimeGames.length > 0 ? allTimeGames : games;
+    const set = new Set();
+    if (currentCoach) set.add(currentCoach);
+    for (const g of source) {
+      const c = String(g.coach || '').trim();
+      if (c) set.add(c);
+    }
+    return Array.from(set).sort();
+  }, [games, allTimeGames, currentCoach]);
+
+  const hasCoachTags = useMemo(() => {
+    const source =
+      Array.isArray(allTimeGames) && allTimeGames.length > 0 ? allTimeGames : games;
+    return source.some((g) => String(g.coach || '').trim().length > 0);
+  }, [games, allTimeGames]);
+
+  const usingExternalAllTime = Array.isArray(allTimeGames) && allTimeGames.length > 0;
 
   const sortedGames = useMemo(
     () => [...games].sort((a, b) => (a.isoDate || '').localeCompare(b.isoDate || '')),
     [games]
   );
 
-  const recordWhenRows = useMemo(() => computeRecordWhen(games, currentSeason), [games, currentSeason]);
-  const superlativeRows = useMemo(() => computeTeamSuperlatives(games, currentSeason), [games, currentSeason]);
+  const recordWhenRows = useMemo(
+    () => buildRecordWhenThreeCol(games, currentSeason, selectedCoach, allTimeGames),
+    [games, currentSeason, selectedCoach, allTimeGames]
+  );
+  const superlativeRows = useMemo(
+    () => computeTeamSuperlatives(games, currentSeason),
+    [games, currentSeason]
+  );
   const lastTimeRows = useMemo(() => computeTeamLastTime(games), [games]);
 
   const overall = recordWhenRows[0]?.season || { w: 0, l: 0, pct: '.---' };
@@ -48,7 +80,7 @@ export default function PillarTeamSplits({ games, currentSeason = '2026-27' }) {
         <button
           type="button"
           onClick={() => handleCopy(id, builder())}
-          disabled={games.length === 0}
+          disabled={games.length === 0 && !usingExternalAllTime}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gc-navy text-white hover:bg-gc-navyLight disabled:opacity-40 transition"
         >
           {copiedId === id ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
@@ -57,7 +89,7 @@ export default function PillarTeamSplits({ games, currentSeason = '2026-27' }) {
         <button
           type="button"
           onClick={() => downloadTsvFile(filename, builder())}
-          disabled={games.length === 0}
+          disabled={games.length === 0 && !usingExternalAllTime}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 disabled:opacity-40 transition"
           title={`Download ${filename}`}
         >
@@ -74,8 +106,8 @@ export default function PillarTeamSplits({ games, currentSeason = '2026-27' }) {
         <div>
           <h2 className="text-lg font-bold text-gc-navy">Team Splits &amp; Broadcast Reports</h2>
           <p className="text-xs text-slate-500">
-            Full <strong>Record When</strong> matrix, <strong>Team Superlatives</strong>, and{' '}
-            <strong>Last Time</strong> reports with one-click InDesign TSV exports.
+            3-column <strong>Record When</strong> matrix ({currentSeason} | Coach | All-Time),{' '}
+            <strong>Team Superlatives</strong>, and <strong>Last Time</strong> reports with one-click InDesign TSV exports.
           </p>
         </div>
         <div className="px-3.5 py-2 rounded-lg bg-gc-navy text-white text-right">
@@ -105,38 +137,90 @@ export default function PillarTeamSplits({ games, currentSeason = '2026-27' }) {
         ))}
       </div>
 
-      {/* RECORD WHEN MATRIX */}
+      {/* 3-COLUMN RECORD WHEN MATRIX */}
       {tab === 'record_when' && (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-bold text-gc-navy">Record When Matrix</h3>
-              <p className="text-[11px] text-slate-500">Matches <code>Record When Report.tsv</code></p>
+              <h3 className="text-sm font-bold text-gc-navy">
+                Record When Matrix (Season | Coach | All-Time)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Matches <code>Record When Report.tsv</code> &bull;{' '}
+                {usingExternalAllTime
+                  ? 'All-Time column synced from alltime_results'
+                  : 'All-Time column uses all loaded XML games until alltime_results is imported'}
+              </p>
             </div>
-            {renderExportButtons('record_when', 'Record When Report.tsv', () =>
-              buildRecordWhenTsv(games, currentSeason)
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {coachOptions.length > 1 ? (
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                  Coach:
+                  <select
+                    value={selectedCoach}
+                    onChange={(e) => setSelectedCoach(e.target.value)}
+                    className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  >
+                    {coachOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <span className="text-[11px] font-semibold px-2 py-1 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                  Coach: {selectedCoach}
+                </span>
+              )}
+              {renderExportButtons('record_when', 'Record When Report.tsv', () =>
+                buildRecordWhenTsv(games, currentSeason, selectedCoach, allTimeGames)
+              )}
+            </div>
           </div>
+
           <div className="overflow-x-auto max-h-[65vh]">
             <table className="w-full text-xs text-left tabular-nums">
               <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600 uppercase sticky top-0">
                 <tr>
                   <th className="py-2 px-4">Situation</th>
                   <th className="py-2 px-4 text-right">{currentSeason}</th>
-                  <th className="py-2 px-4 text-right">All Loaded / Era</th>
+                  <th className="py-2 px-4 text-right">Under {selectedCoach}</th>
+                  <th className="py-2 px-4 text-right">All-Time</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {recordWhenRows.map((r) => (
-                  <tr key={r.label} className="hover:bg-blue-50/40">
+                  <tr
+                    key={r.label}
+                    className={
+                      r.label === 'Overall'
+                        ? 'bg-cyan-50/50 font-semibold hover:bg-cyan-50'
+                        : 'hover:bg-blue-50/40'
+                    }
+                  >
                     <td className="py-1.5 px-4 font-medium text-slate-800">{r.label}</td>
-                    <td className="py-1.5 px-4 text-right font-semibold text-gc-navy">{r.season.text}</td>
-                    <td className="py-1.5 px-4 text-right text-slate-600">{r.era.text}</td>
+                    <td className="py-1.5 px-4 text-right font-semibold text-gc-navy">
+                      {r.season.text}
+                    </td>
+                    <td className="py-1.5 px-4 text-right font-medium text-slate-700">
+                      {r.coach.text}
+                    </td>
+                    <td className="py-1.5 px-4 text-right text-slate-600">
+                      {r.allTime.text}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {!hasCoachTags && !usingExternalAllTime && (
+            <div className="px-4 py-2 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-500">
+              Note: Loaded XML games do not yet carry individual <code>coach</code> tags, so{' '}
+              <strong>Under {selectedCoach}</strong> and <strong>All-Time</strong> currently mirror all loaded games. Importing <em>Master All-Time Results</em> will populate distinct Coach tenure and program All-Time splits automatically.
+            </div>
+          )}
         </div>
       )}
 
