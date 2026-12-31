@@ -26,6 +26,28 @@ const LOCAL_KEYS = {
   sports: 'gc_alltime_sports_v1',
 };
 
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(
+        new Error(
+          `${label} timed out after ${Math.round(ms / 1000)}s. Verify the Firestore database "(default)" exists, rules are published, and VITE_RESULTS_FIREBASE_* env vars match your project.`
+        )
+      );
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function readLocal(key, fallback = []) {
   try {
     const raw = localStorage.getItem(key);
@@ -44,11 +66,13 @@ function writeLocal(key, value) {
 }
 
 function slugify(str) {
-  return String(str || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40) || 'item';
+  return (
+    String(str || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'item'
+  );
 }
 
 function toNumOrNull(val) {
@@ -62,10 +86,10 @@ function toIsoDate(rawDate) {
   const s = String(rawDate || '').trim();
   if (!s) return '';
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  // Handle M/D/YYYY or MM/DD/YYYY
   const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (m) {
-    const yr = m[3].length === 2 ? (Number(m[3]) >= 50 ? `19${m[3]}` : `20${m[3]}`) : m[3];
+    const yr =
+      m[3].length === 2 ? (Number(m[3]) >= 50 ? `19${m[3]}` : `20${m[3]}`) : m[3];
     return `${yr}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
   }
   return s;
@@ -76,7 +100,6 @@ function inferSeasonFromDate(isoDate) {
   const [yStr, mStr] = isoDate.split('-');
   const y = Number(yStr);
   const m = Number(mStr);
-  // Collegiate academic year rolls over Aug 1
   if (m >= 8) return `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
   return `${y - 1}-${String(y % 100).padStart(2, '0')}`;
 }
@@ -107,7 +130,6 @@ export function parseResultsDataTsv(rawText, { sportFilter = 'ALL' } = {}) {
     const cols = splitRow(rawLine);
 
     const sportRaw = (cols[0] || '').trim().toUpperCase();
-    // Skip header row
     if (!sportRaw || sportRaw === 'SPORT') {
       skipped += 1;
       continue;
@@ -144,7 +166,11 @@ export function parseResultsDataTsv(rawText, { sportFilter = 'ALL' } = {}) {
     const season = (cols[18] || '').trim() || inferSeasonFromDate(isoDate);
     const id = `${sportRaw}_${isoDate}_${gameNum}_${slugify(opponent)}`;
     const isConference = Boolean(
-      confFlag === 'C' || confFlag === 'Y' || confFlag === 'YES' || confFlag === '*' || (cols[16] || '').trim()
+      confFlag === 'C' ||
+        confFlag === 'Y' ||
+        confFlag === 'YES' ||
+        confFlag === '*' ||
+        (cols[16] || '').trim()
     );
 
     sportCounts[sportRaw] = (sportCounts[sportRaw] || 0) + 1;
@@ -180,9 +206,6 @@ export function parseResultsDataTsv(rawText, { sportFilter = 'ALL' } = {}) {
   return { rows, skipped, sportCounts };
 }
 
-/**
- * Parses SportList -> Sports table: Sport | Abbr | NCAA
- */
 export function parseSportsListTsv(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return { rows: [], skipped: 0 };
@@ -209,9 +232,6 @@ export function parseSportsListTsv(rawText) {
   return { rows, skipped };
 }
 
-/**
- * Parses SportList -> Coaches table: Sport Abbr | Start Date | End Date | Coach Name
- */
 export function parseCoachesListTsv(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return { rows: [], skipped: 0 };
@@ -226,7 +246,12 @@ export function parseCoachesListTsv(rawText) {
     const endDate = toIsoDate(cols[2]);
     const coachName = (cols[3] || '').trim();
 
-    if (!sport || !coachName || sport === 'SPORT ABBR' || coachName.toLowerCase() === 'coach name') {
+    if (
+      !sport ||
+      !coachName ||
+      sport === 'SPORT ABBR' ||
+      coachName.toLowerCase() === 'coach name'
+    ) {
       skipped += 1;
       continue;
     }
@@ -243,9 +268,6 @@ export function parseCoachesListTsv(rawText) {
   return { rows, skipped };
 }
 
-/**
- * Parses SportList -> Opponents table: Team | Abbr | City | State | NCAA ID
- */
 export function parseOpponentsListTsv(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return { rows: [], skipped: 0 };
@@ -275,7 +297,7 @@ export function parseOpponentsListTsv(rawText) {
   return { rows, skipped };
 }
 
-async function commitDocsInChunks(targetDb, colName, rows, onProgress, chunkSize = 400) {
+async function commitDocsInChunks(targetDb, colName, rows, onProgress, chunkSize = 200) {
   const total = rows.length;
   let done = 0;
 
@@ -285,16 +307,16 @@ async function commitDocsInChunks(targetDb, colName, rows, onProgress, chunkSize
     for (const row of slice) {
       batch.set(doc(targetDb, colName, String(row.id)), row, { merge: true });
     }
-    await batch.commit();
+    await withTimeout(
+      batch.commit(),
+      15000,
+      `Firestore batch commit (${colName}, ${done + 1}-${done + slice.length} of ${total})`
+    );
     done += slice.length;
     if (typeof onProgress === 'function') onProgress(done, total);
   }
 }
 
-/**
- * Saves parsed records to the shared Results Firebase project (resultsDb)
- * with localStorage cache fallback if VITE_RESULTS_FIREBASE_* env vars are absent.
- */
 export async function saveAllTimeBatch(type, rows, { onProgress } = {}) {
   const colName = RESULTS_COLLECTIONS[type];
   const localKey = LOCAL_KEYS[type];
@@ -302,12 +324,11 @@ export async function saveAllTimeBatch(type, rows, { onProgress } = {}) {
     return { ok: false, source: 'none', error: `Unknown collection type: ${type}` };
   }
 
-  // Merge into local cache keyed by id
+  // Merge into local cache keyed by id (skip silently if localStorage quota is full)
   const existing = readLocal(localKey, []);
   const map = new Map(existing.map((item) => [item.id, item]));
   for (const r of rows) map.set(r.id, r);
-  const merged = Array.from(map.values());
-  writeLocal(localKey, merged);
+  writeLocal(localKey, Array.from(map.values()));
 
   if (!isResultsFirebaseConfigured || !resultsDb) {
     return {
@@ -319,7 +340,7 @@ export async function saveAllTimeBatch(type, rows, { onProgress } = {}) {
   }
 
   try {
-    await commitDocsInChunks(resultsDb, colName, rows, onProgress);
+    await commitDocsInChunks(resultsDb, colName, rows, onProgress, 200);
     return { ok: true, source: 'resultsDb', count: rows.length };
   } catch (err) {
     console.warn(`Shared resultsDb batch write failed for ${colName}:`, err);
@@ -332,10 +353,6 @@ export async function saveAllTimeBatch(type, rows, { onProgress } = {}) {
   }
 }
 
-/**
- * Loads historical games for a single sport (e.g., 'WBB') from the shared Results project.
- * Ready to pass directly as `allTimeGames` to PillarTeamSplits.jsx.
- */
 export async function loadSportAllTimeResults(sportAbbr = 'WBB') {
   const sport = String(sportAbbr || 'WBB').trim().toUpperCase();
   const localCached = readLocal(LOCAL_KEYS.results, []).filter((r) => r.sport === sport);
@@ -353,7 +370,7 @@ export async function loadSportAllTimeResults(sportAbbr = 'WBB') {
       collection(resultsDb, RESULTS_COLLECTIONS.results),
       where('sport', '==', sport)
     );
-    const snap = await getDocs(q);
+    const snap = await withTimeout(getDocs(q), 8000, `Reading ${sport} from resultsDb`);
     const games = snap.docs
       .map((d) => d.data())
       .sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
