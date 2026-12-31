@@ -1,515 +1,1540 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  Edit2,
-  Plus,
+  Calendar,
+  Download,
+  Flag,
+  GitMerge,
   Search,
   Trash2,
-  Upload,
   UserPlus,
-  Volume2,
+  Users,
   X,
 } from 'lucide-react';
-import { compareJersey, normalizeJersey, normalizePlayerKey, parsePlayerName } from '../utils/formatters.js';
 
-const EMPTY_PLAYER = {
-  no: '',
-  firstName: '',
-  lastName: '',
-  position: 'G',
-  year: 'Fr.',
-  height: '',
-  hometown: '',
-  highSchool: '',
-  major: '',
-  pronunciation: '',
-};
+const CLASS_YEARS = ['Fr.', 'So.', 'Jr.', 'Sr.', 'Gr.'];
+const POSITIONS = ['G', 'F', 'C', 'G/F', 'F/C'];
+
+function nextClassYear(yr) {
+  const idx = CLASS_YEARS.indexOf(String(yr || '').trim());
+  if (idx === -1 || idx >= CLASS_YEARS.length - 1) return yr || 'Fr.';
+  return CLASS_YEARS[idx + 1];
+}
+
+function makePlayerKey(name) {
+  const cleaned = String(name || '').trim();
+  if (!cleaned) return '';
+  if (cleaned.includes(',')) {
+    return cleaned
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .join(',');
+  }
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) return parts[0].toUpperCase();
+  const last = parts[parts.length - 1].toUpperCase();
+  const first = parts.slice(0, -1).join(' ').toUpperCase();
+  return `${last},${first}`;
+}
+
+function slugifyId(prefix, text) {
+  return `${prefix}_${String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')}`;
+}
+
+function downloadTextFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function normalizeDateInput(rawDate, season) {
+  const s = String(rawDate || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (m) {
+    const mm = m[1].padStart(2, '0');
+    const dd = m[2].padStart(2, '0');
+    let yy = m[3];
+    if (yy.length === 2) yy = `20${yy}`;
+    return `${yy}-${mm}-${dd}`;
+  }
+  const md = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (md) {
+    const month = Number(md[1]);
+    const yearStart = Number(String(season || '2026').slice(0, 4)) || 2026;
+    const yr = month >= 8 ? yearStart : yearStart + 1;
+    return `${yr}-${md[1].padStart(2, '0')}-${md[2].padStart(2, '0')}`;
+  }
+  return s;
+}
+
+function formatDisplayDate(isoDate) {
+  if (!isoDate) return 'TBD';
+  const m = String(isoDate).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoDate;
+  return `${Number(m[2])}/${Number(m[3])}/${m[1]}`;
+}
+
+function getGameResultBadge(g) {
+  const hasScore =
+    g.targetScore !== undefined &&
+    g.targetScore !== null &&
+    g.targetScore !== '' &&
+    g.oppScore !== undefined &&
+    g.oppScore !== null &&
+    g.oppScore !== '';
+
+  if (!hasScore && !g.result) return null;
+
+  const tScore = Number(g.targetScore ?? 0);
+  const oScore = Number(g.oppScore ?? 0);
+  const res =
+    String(g.result || '').toUpperCase() ||
+    (tScore > oScore ? 'W' : tScore < oScore ? 'L' : 'T');
+
+  const isWin = res === 'W';
+  const isLoss = res === 'L';
+  const otSuffix =
+    g.otCount && g.otCount > 0
+      ? g.otCount === 1
+        ? ' OT'
+        : ` ${g.otCount}OT`
+      : '';
+
+  return {
+    text: hasScore ? `${res} ${tScore}-${oScore}${otSuffix}` : res,
+    className: isWin
+      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+      : isLoss
+        ? 'bg-rose-50 text-rose-800 border-rose-200'
+        : 'bg-slate-100 text-slate-700 border-slate-200',
+  };
+}
 
 export default function PillarRoster({
-  roster,
-  playerGames,
-  currentSeason,
+  roster = [],
+  games = [],
+  playerGames = [],
+  seasons = ['2026-27'],
+  seasonRules = [],
+  currentSeason = '2026-27',
+  onSelectSeason,
   onSavePlayer,
   onDeletePlayer,
   onBulkAddPlayers,
+  onMergePlayers,
+  onSaveGame,
+  onDeleteGame,
+  onBulkAddGames,
+  onSaveSeasonRule,
   onSelectPlayer,
+  onNotify,
 }) {
-  const [search, setSearch] = useState('');
-  const [posFilter, setPosFilter] = useState('ALL');
-  const [editing, setEditing] = useState(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importText, setImportText] = useState('');
+  const [masterSection, setMasterSection] = useState('roster');
 
-  // Players appearing in ingested XMLs who are missing from the current roster
-  const missingFromRoster = useMemo(() => {
-    const keys = new Set(roster.map((p) => p.playerKey));
-    const seen = new Map();
+  // Roster form state
+  const [editingPlayerId, setEditingPlayerId] = useState('');
+  const [no, setNo] = useState('');
+  const [name, setName] = useState('');
+  const [year, setYear] = useState('Fr.');
+  const [position, setPosition] = useState('G');
+  const [height, setHeight] = useState('');
+  const [hometown, setHometown] = useState('');
+  const [highSchool, setHighSchool] = useState('');
+  const [major, setMajor] = useState('');
+  const [pronunciation, setPronunciation] = useState('');
+
+  const [bulkRosterLines, setBulkRosterLines] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
+
+  // Carry-Over & Merge Player modals
+  const [showCarryOverModal, setShowCarryOverModal] = useState(false);
+  const [carryOverSourceSeason, setCarryOverSourceSeason] = useState('');
+  const [carryOverSelectedIds, setCarryOverSelectedIds] = useState([]);
+  const [carryOverBumpClass, setCarryOverBumpClass] = useState(true);
+
+  const [showMergeModal, setShowMergeModal] = useState(false);
+  const [mergePrimaryId, setMergePrimaryId] = useState('');
+  const [mergeDuplicateId, setMergeDuplicateId] = useState('');
+
+  // Schedule form state
+  const [editingGameId, setEditingGameId] = useState('');
+  const [gameDate, setGameDate] = useState('');
+  const [opponent, setOpponent] = useState('');
+  const [locationType, setLocationType] = useState('Home');
+  const [location, setLocation] = useState('');
+  const [isConference, setIsConference] = useState(false);
+  const [isPostseason, setIsPostseason] = useState(false);
+  const [isTournament, setIsTournament] = useState(false);
+  const [tournamentName, setTournamentName] = useState('');
+  const [bulkScheduleLines, setBulkScheduleLines] = useState('');
+
+  // Season ruleset form state
+  const [newSeasonId, setNewSeasonId] = useState('');
+  const [gameFormat, setGameFormat] = useState('quarters');
+  const [seasonCoach, setSeasonCoach] = useState('Nate Davis');
+
+  const seasonOptions = useMemo(() => {
+    const clean = seasons.filter((s) => s && s !== 'ALL');
+    if (!clean.includes(currentSeason)) clean.unshift(currentSeason);
+    return Array.from(new Set(clean)).sort((a, b) => b.localeCompare(a));
+  }, [seasons, currentSeason]);
+
+  const seasonRoster = useMemo(() => {
+    return roster.filter((p) => {
+      if (Array.isArray(p.seasons) && p.seasons.length > 0) {
+        return p.seasons.includes(currentSeason);
+      }
+      return !p.season || p.season === currentSeason;
+    });
+  }, [roster, currentSeason]);
+
+  const filteredRoster = useMemo(() => {
+    const q = rosterSearch.trim().toLowerCase();
+    const list = q
+      ? seasonRoster.filter(
+          (p) =>
+            String(p.name || '').toLowerCase().includes(q) ||
+            String(p.no || '').toLowerCase().includes(q) ||
+            String(p.position || '').toLowerCase().includes(q) ||
+            String(p.hometown || '').toLowerCase().includes(q) ||
+            String(p.highSchool || '').toLowerCase().includes(q) ||
+            String(p.major || '').toLowerCase().includes(q)
+        )
+      : seasonRoster;
+
+    return [...list].sort((a, b) => {
+      const na = parseInt(a.no, 10);
+      const nb = parseInt(b.no, 10);
+      if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) return na - nb;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }, [seasonRoster, rosterSearch]);
+
+  const seasonGames = useMemo(() => {
+    return games
+      .filter((g) => !g.season || g.season === currentSeason)
+      .sort((a, b) => (a.isoDate || '').localeCompare(b.isoDate || ''));
+  }, [games, currentSeason]);
+
+  const gpByPlayerKey = useMemo(() => {
+    const map = {};
     for (const pg of playerGames) {
-      if (pg.isTeam || !pg.isTargetTeam) continue;
-      if (!keys.has(pg.playerKey) && !seen.has(pg.playerKey)) {
-        seen.set(pg.playerKey, {
-          playerKey: pg.playerKey,
-          no: pg.uni,
-          firstName: pg.firstName,
-          lastName: pg.lastName,
-          name: pg.name,
-          position: pg.pos || 'G',
-          year: '',
-          height: '',
-          hometown: '',
-          highSchool: '',
-          major: '',
-          pronunciation: '',
-          season: pg.season || currentSeason,
-        });
+      if (pg.season && pg.season !== currentSeason) continue;
+      if ((pg.gp || 0) > 0) {
+        map[pg.playerKey] = (map[pg.playerKey] || 0) + 1;
       }
     }
-    return Array.from(seen.values());
-  }, [roster, playerGames, currentSeason]);
+    return map;
+  }, [playerGames, currentSeason]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return [...roster]
+  const availableCarryOverPlayers = useMemo(() => {
+    const src =
+      carryOverSourceSeason ||
+      seasonOptions.find((s) => s !== currentSeason) ||
+      '';
+    if (!src) return [];
+    return roster.filter((p) => {
+      const pSeasons = Array.isArray(p.seasons) && p.seasons.length ? p.seasons : [p.season];
+      return pSeasons.includes(src) && !pSeasons.includes(currentSeason);
+    });
+  }, [roster, seasonOptions, currentSeason, carryOverSourceSeason]);
+
+  function openCarryOverDialog() {
+    const defaultSrc = seasonOptions.find((s) => s !== currentSeason) || '';
+    setCarryOverSourceSeason(defaultSrc);
+    const eligible = roster
       .filter((p) => {
-        if (posFilter !== 'ALL' && !(p.position || '').toUpperCase().includes(posFilter)) {
-          return false;
-        }
-        if (!q) return true;
-        return (
-          p.name?.toLowerCase().includes(q) ||
-          String(p.no || '').includes(q) ||
-          p.hometown?.toLowerCase().includes(q) ||
-          p.highSchool?.toLowerCase().includes(q) ||
-          p.major?.toLowerCase().includes(q)
-        );
+        const pSeasons = Array.isArray(p.seasons) && p.seasons.length ? p.seasons : [p.season];
+        return pSeasons.includes(defaultSrc) && !pSeasons.includes(currentSeason);
       })
-      .sort((a, b) => compareJersey(a.no, b.no));
-  }, [roster, search, posFilter]);
-
-  function openNew() {
-    setEditing({ ...EMPTY_PLAYER, season: currentSeason });
+      .map((p) => p.id);
+    setCarryOverSelectedIds(eligible);
+    setShowCarryOverModal(true);
   }
 
-  function handleSaveModal(e) {
+  function resetPlayerForm() {
+    setEditingPlayerId('');
+    setNo('');
+    setName('');
+    setYear('Fr.');
+    setPosition('G');
+    setHeight('');
+    setHometown('');
+    setHighSchool('');
+    setMajor('');
+    setPronunciation('');
+  }
+
+  function loadPlayerIntoForm(p) {
+    setEditingPlayerId(p.id || '');
+    setNo(p.no || '');
+    setName(p.name || '');
+    setYear(p.year || 'Fr.');
+    setPosition(p.position || 'G');
+    setHeight(p.height || '');
+    setHometown(p.hometown || '');
+    setHighSchool(p.highSchool || '');
+    setMajor(p.major || '');
+    setPronunciation(p.pronunciation || '');
+  }
+
+  async function handlePlayerSubmit(e) {
     e.preventDefault();
-    const firstName = editing.firstName.trim();
-    const lastName = editing.lastName.trim();
-    const name = `${firstName} ${lastName}`.trim();
-    if (!name) return;
-    const playerKey = normalizePlayerKey(name);
-    const id = editing.id || `${currentSeason}_${playerKey.replace(/[^A-Z0-9]/g, '_')}`;
-    onSavePlayer({
-      ...editing,
-      id,
-      playerKey,
-      season: editing.season || currentSeason,
-      no: normalizeJersey(editing.no),
+    if (!name.trim()) return;
+    const existing = editingPlayerId
+      ? roster.find((p) => p.id === editingPlayerId)
+      : null;
+    const parts = name.trim().split(/\s+/);
+    const firstName = parts[0] || '';
+    const lastName = parts.slice(1).join(' ') || '';
+    const existingSeasons =
+      Array.isArray(existing?.seasons) && existing.seasons.length
+        ? existing.seasons
+        : existing?.season
+          ? [existing.season]
+          : [];
+    const mergedSeasons = Array.from(new Set([...existingSeasons, currentSeason]));
+
+    await onSavePlayer({
+      ...(existing || {}),
+      id: existing?.id || `${currentSeason}_${slugifyId('p', name)}`,
+      playerKey: existing?.playerKey || makePlayerKey(name),
+      season: existing?.season || currentSeason,
+      seasons: mergedSeasons,
+      no: String(no).trim(),
       firstName,
       lastName,
-      name,
+      name: name.trim(),
+      year,
+      position,
+      height: height.trim(),
+      hometown: hometown.trim(),
+      highSchool: highSchool.trim(),
+      major: major.trim(),
+      pronunciation: pronunciation.trim(),
     });
-    setEditing(null);
+    resetPlayerForm();
   }
 
-  function handleBulkImport() {
-    const lines = importText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+  async function handleBulkRosterImport() {
+    const lines = String(bulkRosterLines || '')
+      .replace(/\r/g, '')
+      .split('\n')
+      .filter((l) => l.trim().length > 0);
     if (!lines.length) return;
-    const parsed = [];
-    for (const line of lines) {
-      const cols = line.includes('\t') ? line.split('\t') : line.split(',');
-      const c = cols.map((s) => s.trim().replace(/^"|"$/g, ''));
-      // Skip header row
-      if (/^(no|#|num)/i.test(c[0]) && /name/i.test(c[1] || '')) continue;
-      if (c.length < 2) continue;
-      const no = normalizeJersey(c[0]);
-      const { firstName, lastName, fullName } = parsePlayerName(c[1]);
-      if (!fullName) continue;
-      const playerKey = normalizePlayerKey(fullName);
-      parsed.push({
-        id: `${currentSeason}_${playerKey.replace(/[^A-Z0-9]/g, '_')}`,
-        playerKey,
-        season: currentSeason,
-        no,
-        firstName,
-        lastName,
-        name: fullName,
-        position: c[2] || '',
-        year: c[3] || '',
-        height: c[4] || '',
-        hometown: c[5] || '',
-        highSchool: c[6] || '',
-        major: c[7] || '',
-        pronunciation: c[8] || '',
+
+    const batch = [];
+    lines.forEach((line, idx) => {
+      const cols = line.includes('\t')
+        ? line.split('\t')
+        : line.includes('|')
+          ? line.split('|')
+          : line.split(',');
+
+      const col0 = (cols[0] || '').trim();
+      const col1 = (cols[1] || '').trim();
+      if (!col0 && !col1) return;
+
+      if (idx === 0 && /^(no|#|num|name|player)/i.test(col0)) {
+        return;
+      }
+
+      const startsWithNo = /^\d{1,2}$/.test(col0);
+      const pNo = startsWithNo ? col0 : '';
+      const pName = startsWithNo ? col1 : col0;
+      if (!pName) return;
+
+      const offset = startsWithNo ? 2 : 1;
+      const parts = pName.split(/\s+/);
+      const key = makePlayerKey(pName);
+      const existing = roster.find(
+        (r) => r.playerKey === key || r.name?.toLowerCase() === pName.toLowerCase()
+      );
+      const existingSeasons =
+        Array.isArray(existing?.seasons) && existing.seasons.length
+          ? existing.seasons
+          : existing?.season
+            ? [existing.season]
+            : [];
+
+      batch.push({
+        ...(existing || {}),
+        id: existing?.id || `${currentSeason}_${slugifyId('p', pName)}`,
+        playerKey: existing?.playerKey || key,
+        season: existing?.season || currentSeason,
+        seasons: Array.from(new Set([...existingSeasons, currentSeason])),
+        no: pNo || existing?.no || '',
+        firstName: parts[0] || existing?.firstName || '',
+        lastName: parts.slice(1).join(' ') || existing?.lastName || '',
+        name: pName,
+        year: (cols[offset] || '').trim() || existing?.year || 'Fr.',
+        position: (cols[offset + 1] || '').trim() || existing?.position || 'G',
+        height: (cols[offset + 2] || '').trim() || existing?.height || '',
+        hometown: (cols[offset + 3] || '').trim() || existing?.hometown || '',
+        highSchool: (cols[offset + 4] || '').trim() || existing?.highSchool || '',
+        major: (cols[offset + 5] || '').trim() || existing?.major || '',
+        pronunciation: (cols[offset + 6] || '').trim() || existing?.pronunciation || '',
       });
+    });
+
+    if (batch.length > 0) {
+      await onBulkAddPlayers(batch);
+      setBulkRosterLines('');
     }
-    if (parsed.length) {
-      onBulkAddPlayers(parsed);
-      setImportText('');
-      setImportOpen(false);
+  }
+
+  function handleExportRoster(format) {
+    if (!filteredRoster.length) return;
+    const headers = [
+      'No',
+      'Name',
+      'Class',
+      'Pos',
+      'Height',
+      'Hometown',
+      'High School',
+      'Major',
+      'Pronunciation',
+    ];
+    const sep = format === 'csv' ? ',' : '\t';
+    const enc = (v) =>
+      format === 'csv' ? `"${String(v ?? '').replace(/"/g, '""')}"` : String(v ?? '');
+    const rows = [
+      headers.map(enc).join(sep),
+      ...filteredRoster.map((p) =>
+        [
+          p.no || '',
+          p.name || '',
+          p.year || '',
+          p.position || '',
+          p.height || '',
+          p.hometown || '',
+          p.highSchool || '',
+          p.major || '',
+          p.pronunciation || '',
+        ]
+          .map(enc)
+          .join(sep)
+      ),
+    ].join('\n');
+    downloadTextFile(
+      `gettysburg_wbb_roster_${currentSeason}.${format}`,
+      rows,
+      format === 'csv' ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;'
+    );
+    onNotify?.(`Exported ${filteredRoster.length} players (${format.toUpperCase()}).`);
+  }
+
+  function resetGameForm() {
+    setEditingGameId('');
+    setGameDate('');
+    setOpponent('');
+    setLocationType('Home');
+    setLocation('');
+    setIsConference(false);
+    setIsPostseason(false);
+    setIsTournament(false);
+    setTournamentName('');
+  }
+
+  function loadGameIntoForm(g) {
+    setEditingGameId(g.gameId || '');
+    setGameDate(g.isoDate || '');
+    setOpponent(g.opponent || '');
+    setLocationType(g.locationType || (g.isNeutral ? 'Neutral' : 'Home'));
+    setLocation(g.location || '');
+    setIsConference(Boolean(g.isConference));
+    setIsPostseason(Boolean(g.isPostseason));
+    const hasTourney =
+      Boolean(g.isTournament) ||
+      /tournament|classic|invitational|tip-off|holiday/i.test(g.schedNote || '');
+    setIsTournament(hasTourney);
+    setTournamentName(g.tournamentName || g.schedNote || '');
+  }
+
+  async function handleGameSubmit(e) {
+    e.preventDefault();
+    if (!opponent.trim()) return;
+    const existing = editingGameId ? games.find((g) => g.gameId === editingGameId) : null;
+    const isoDate = gameDate || existing?.isoDate || '';
+    const noteText = isTournament ? tournamentName.trim() || 'In-Season Tournament' : '';
+
+    await onSaveGame({
+      ...(existing || {}),
+      gameId:
+        existing?.gameId ||
+        `sched_${currentSeason}_${isoDate || 'tbd'}_${slugifyId('opp', opponent)}`,
+      season: existing?.season || currentSeason,
+      isoDate,
+      displayDate: formatDisplayDate(isoDate),
+      opponent: opponent.trim(),
+      locationType,
+      isNeutral: locationType === 'Neutral',
+      location: location.trim(),
+      isConference,
+      isPostseason,
+      isTournament,
+      tournamentName: noteText,
+      schedNote: noteText,
+    });
+    resetGameForm();
+  }
+
+  async function handleBulkScheduleImport() {
+    const lines = String(bulkScheduleLines || '')
+      .replace(/\r/g, '')
+      .split('\n')
+      .filter((l) => l.trim().length > 0);
+    if (!lines.length) return;
+
+    const batch = [];
+    lines.forEach((line, idx) => {
+      const cols = line.includes('\t')
+        ? line.split('\t')
+        : line.includes('|')
+          ? line.split('|')
+          : line.split(',');
+      const rawDate = (cols[0] || '').trim();
+      const rawOpp = (cols[1] || '').trim();
+      if (!rawOpp) return;
+      if (idx === 0 && /^date$/i.test(rawDate) && /^(opp|event|team)/i.test(rawOpp)) return;
+
+      const rawSite = (cols[2] || '').trim().toLowerCase();
+      const venue = (cols[3] || '').trim();
+      const ccFlag = (cols[4] || '').trim().toLowerCase();
+      const postFlag = (cols[5] || '').trim().toLowerCase();
+      const tourneyCol = (cols[6] || '').trim();
+
+      const isoDate = normalizeDateInput(rawDate, currentSeason);
+      const site = rawSite.startsWith('a')
+        ? 'Away'
+        : rawSite.startsWith('n')
+          ? 'Neutral'
+          : 'Home';
+      const isConf = ['y', 'yes', 'true', '1', 'cc', 'conf'].includes(ccFlag);
+      const isPost = ['y', 'yes', 'true', '1', 'post'].includes(postFlag);
+      const isTourney =
+        Boolean(tourneyCol) && !['n', 'no', 'false', '0'].includes(tourneyCol.toLowerCase());
+
+      batch.push({
+        gameId: `sched_${currentSeason}_${isoDate || idx}_${slugifyId('opp', rawOpp)}`,
+        season: currentSeason,
+        isoDate,
+        displayDate: formatDisplayDate(isoDate),
+        opponent: rawOpp.replace(/^(vs\.?|at)\s+/i, '').trim(),
+        locationType: site,
+        isNeutral: site === 'Neutral',
+        location: venue,
+        isConference: isConf,
+        isPostseason: isPost,
+        isTournament: isTourney,
+        tournamentName: isTourney ? tourneyCol : '',
+        schedNote: isTourney ? tourneyCol : '',
+      });
+    });
+
+    if (batch.length > 0) {
+      await onBulkAddGames(batch);
+      setBulkScheduleLines('');
     }
+  }
+
+  async function handleSeasonRuleSubmit(e) {
+    e.preventDefault();
+    if (!newSeasonId.trim()) return;
+    await onSaveSeasonRule({
+      seasonId: newSeasonId.trim(),
+      label: newSeasonId.trim(),
+      format: gameFormat,
+      coach: seasonCoach.trim() || 'Nate Davis',
+    });
+    setNewSeasonId('');
   }
 
   return (
     <div className="space-y-5">
-      {/* Header Toolbar */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-gc-navy">Roster &amp; Bio Management</h2>
-          <p className="text-xs text-slate-500">
-            {roster.length} players &bull; Season {currentSeason} &bull; Matches XML box scores by
-            canonical key
-          </p>
+      {/* PILLAR TOOLBAR WITH SEASON SELECTOR + SUB-TABS */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: 'roster', label: `Season Roster (${seasonRoster.length})`, icon: Users },
+            { id: 'schedule', label: `Schedule & Games (${seasonGames.length})`, icon: Calendar },
+            { id: 'seasons', label: `Seasons & Rulesets (${seasonRules.length})`, icon: Flag },
+          ].map((sub) => {
+            const Icon = sub.icon;
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setMasterSection(sub.id)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border transition cursor-pointer ${
+                  masterSection === sub.id
+                    ? 'bg-[#083344] text-white border-[#083344]'
+                    : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {sub.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter roster..."
-              className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-gc-navy focus:outline-none w-44"
-            />
-          </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold uppercase text-slate-500">Season:</span>
           <select
-            value={posFilter}
-            onChange={(e) => setPosFilter(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm bg-white"
+            value={currentSeason}
+            onChange={(e) => onSelectSeason?.(e.target.value)}
+            className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs sm:text-sm font-bold text-[#083344]"
           >
-            <option value="ALL">All Pos</option>
-            <option value="G">Guards (G)</option>
-            <option value="F">Forwards (F)</option>
-            <option value="C">Centers (C)</option>
+            {seasonOptions.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
           </select>
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Bulk Import
-          </button>
-          <button
-            type="button"
-            onClick={openNew}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-gc-navy hover:bg-gc-navyLight text-white transition shadow-sm"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Player
-          </button>
         </div>
       </div>
 
-      {/* Missing-from-Roster alert from ingested XMLs */}
-      {missingFromRoster.length > 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-semibold text-amber-900">
-                {missingFromRoster.length} player{missingFromRoster.length === 1 ? '' : 's'} found
-                in uploaded XMLs not on active roster
-              </p>
-              <p className="text-xs text-amber-800/80">
-                {missingFromRoster.map((p) => `#${p.no} ${p.name}`).join(', ')}
-              </p>
+      {/* ================================================================= */}
+      {/* 1. ROSTER SUB-SECTION                                             */}
+      {/* ================================================================= */}
+      {masterSection === 'roster' && (
+        <>
+          <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-600">
+              <strong className="text-slate-900">Cross-Season Identity Linking:</strong> Players
+              keep a permanent career key across seasons so career totals, highs, and streaks stay
+              unified.
             </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onBulkAddPlayers(missingFromRoster)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            Add All to Roster
-          </button>
-        </div>
-      )}
-
-      {/* Roster Table */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase tracking-wider">
-              <tr>
-                <th className="py-2.5 px-3 w-12 text-center">#</th>
-                <th className="py-2.5 px-3">Player</th>
-                <th className="py-2.5 px-3">Pos</th>
-                <th className="py-2.5 px-3">Yr</th>
-                <th className="py-2.5 px-3">Ht</th>
-                <th className="py-2.5 px-3">Hometown / High School</th>
-                <th className="py-2.5 px-3">Major</th>
-                <th className="py-2.5 px-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-slate-500 text-sm">
-                    No players match your filter.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((p) => (
-                  <tr key={p.id} className="hover:bg-blue-50/50 transition">
-                    <td className="py-2.5 px-3 text-center">
-                      <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-gc-navy text-white text-xs font-bold tabular-nums">
-                        {p.no || '-'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <button
-                        type="button"
-                        onClick={() => onSelectPlayer(p.playerKey)}
-                        className="font-semibold text-gc-navy hover:underline text-left"
-                      >
-                        {p.name}
-                      </button>
-                      {p.pronunciation && (
-                        <div className="flex items-center gap-1 text-[11px] text-orange-700 mt-0.5">
-                          <Volume2 className="w-3 h-3 shrink-0" />
-                          <span>{p.pronunciation}</span>
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 font-medium text-slate-700">{p.position || '-'}</td>
-                    <td className="py-2.5 px-3 text-slate-600">{p.year || '-'}</td>
-                    <td className="py-2.5 px-3 text-slate-600 tabular-nums">{p.height || '-'}</td>
-                    <td className="py-2.5 px-3">
-                      <div className="text-slate-800">{p.hometown || '-'}</div>
-                      {p.highSchool && (
-                        <div className="text-xs text-slate-500">{p.highSchool}</div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-xs text-slate-600 max-w-xs truncate">
-                      {p.major || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setEditing(p)}
-                        className="p-1.5 rounded hover:bg-slate-200 text-slate-600 transition"
-                        title="Edit player"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (confirm(`Remove ${p.name} from roster?`)) {
-                            onDeletePlayer(p.id);
-                          }
-                        }}
-                        className="p-1.5 rounded hover:bg-red-100 text-slate-500 hover:text-red-700 transition ml-1"
-                        title="Delete player"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Add / Edit Player Modal */}
-      {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-xl overflow-hidden border border-slate-200">
-            <div className="bg-gc-navy text-white px-5 py-3.5 flex items-center justify-between">
-              <h3 className="font-bold text-base">
-                {editing.id ? `Edit ${editing.name}` : 'Add New Player'}
-              </h3>
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setEditing(null)}
-                className="p-1.5 rounded hover:bg-white/15"
+                onClick={openCarryOverDialog}
+                className="inline-flex items-center gap-1.5 bg-cyan-50 hover:bg-cyan-100 text-[#083344] border border-cyan-300 text-xs font-bold px-3 py-1.5 rounded-md transition cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <UserPlus className="h-3.5 w-3.5 text-cyan-700" />
+                Carry Over Returners
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMergePrimaryId(roster[0]?.id || '');
+                  setMergeDuplicateId(roster[1]?.id || '');
+                  setShowMergeModal(true);
+                }}
+                disabled={roster.length < 2}
+                className="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 border border-slate-300 text-xs font-bold px-3 py-1.5 rounded-md transition cursor-pointer"
+              >
+                <GitMerge className="h-3.5 w-3.5" />
+                Merge Duplicate Player
               </button>
             </div>
-            <form onSubmit={handleSaveModal} className="p-5 space-y-3">
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Jersey #</label>
-                  <input
-                    type="text"
-                    value={editing.no}
-                    onChange={(e) => setEditing({ ...editing, no: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
-                  />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-4 space-y-4">
+              {/* Bulk TSV Paste */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
+                    Paste Roster from Excel / Sheets
+                  </h2>
+                  <span className="text-[10px] font-bold bg-cyan-100 text-[#083344] px-2 py-0.5 rounded">
+                    TSV / TAB
+                  </span>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">First Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={editing.firstName}
-                    onChange={(e) => setEditing({ ...editing, firstName: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
-                  />
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Paste rows from Excel/Sheets (leading jersey # optional):
+                </p>
+                <div className="bg-slate-900 text-[#22d3ee] rounded-md px-2.5 py-2 text-[11px] font-mono overflow-x-auto whitespace-nowrap">
+                  # → Name → Class → Pos → Ht → Hometown → HS →
+                  Major → Pron
                 </div>
+                <textarea
+                  rows={4}
+                  value={bulkRosterLines}
+                  onChange={(e) => setBulkRosterLines(e.target.value)}
+                  placeholder={'1\tOlivia Jones\tSo.\tG\t5-3\tAlexandria, Va.\tWest Potomac\tBusiness'}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono whitespace-pre overflow-x-auto"
+                />
+                <button
+                  type="button"
+                  onClick={handleBulkRosterImport}
+                  className="w-full bg-[#083344] hover:bg-[#0e4f68] text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+                >
+                  Import & Link Rows to {currentSeason}
+                </button>
+              </div>
+
+              {/* Single Player Form */}
+              <form
+                onSubmit={handlePlayerSubmit}
+                className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    {editingPlayerId
+                      ? `Edit Player (${currentSeason})`
+                      : `Add Single Player (${currentSeason})`}
+                  </h3>
+                  {editingPlayerId && (
+                    <button
+                      type="button"
+                      onClick={resetPlayerForm}
+                      className="text-[11px] font-bold text-slate-500 hover:text-[#083344] underline cursor-pointer"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">#</label>
+                    <input
+                      type="text"
+                      value={no}
+                      onChange={(e) => setNo(e.target.value)}
+                      placeholder="1"
+                      className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div className="col-span-3">
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Full Name *
+                    </label>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="e.g., Olivia Jones"
+                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Class</label>
+                    <select
+                      value={year}
+                      onChange={(e) => setYear(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                    >
+                      {CLASS_YEARS.map((yr) => (
+                        <option key={yr} value={yr}>
+                          {yr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Pos</label>
+                    <select
+                      value={position}
+                      onChange={(e) => setPosition(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                    >
+                      {POSITIONS.map((pos) => (
+                        <option key={pos} value={pos}>
+                          {pos}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Height</label>
+                    <input
+                      type="text"
+                      value={height}
+                      onChange={(e) => setHeight(e.target.value)}
+                      placeholder="5-7"
+                      className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Hometown</label>
+                    <input
+                      type="text"
+                      value={hometown}
+                      onChange={(e) => setHometown(e.target.value)}
+                      placeholder="Alexandria, Va."
+                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      High School
+                    </label>
+                    <input
+                      type="text"
+                      value={highSchool}
+                      onChange={(e) => setHighSchool(e.target.value)}
+                      placeholder="West Potomac"
+                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Major</label>
+                    <input
+                      type="text"
+                      value={major}
+                      onChange={(e) => setMajor(e.target.value)}
+                      placeholder="Economics"
+                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Pronunciation
+                    </label>
+                    <input
+                      type="text"
+                      value={pronunciation}
+                      onChange={(e) => setPronunciation(e.target.value)}
+                      placeholder="Optional"
+                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+                >
+                  {editingPlayerId ? 'Update Player' : 'Save Player'}
+                </button>
+              </form>
+            </div>
+
+            {/* Roster Table + TXT/TSV/CSV Export Bar */}
+            <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Last Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={editing.lastName}
-                    onChange={(e) => setEditing({ ...editing, lastName: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
-                  />
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
+                    {currentSeason} Roster ({filteredRoster.length})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Click any row to edit • Career Players in DB: {roster.length}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-44">
+                    <input
+                      type="text"
+                      value={rosterSearch}
+                      onChange={(e) => setRosterSearch(e.target.value)}
+                      placeholder="Filter roster..."
+                      className="w-full rounded-md border border-slate-300 pl-7 pr-2.5 py-1.5 text-xs"
+                    />
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2 top-2" />
+                  </div>
+
+                  {['txt', 'tsv', 'csv'].map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => handleExportRoster(fmt)}
+                      className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md uppercase cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {fmt}
+                    </button>
+                  ))}
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3">
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 uppercase text-slate-500">
+                      <th className="py-2 px-1.5 text-center">#</th>
+                      <th className="py-2 px-2 text-left">Name</th>
+                      <th className="py-2 px-1.5 text-center">Class</th>
+                      <th className="py-2 px-1.5 text-center">Pos</th>
+                      <th className="py-2 px-1.5 text-center">Ht</th>
+                      <th className="py-2 px-2 text-left">Hometown</th>
+                      <th className="py-2 px-2 text-left">High School</th>
+                      <th className="py-2 px-1.5 text-center">GP</th>
+                      <th className="py-2 px-1.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredRoster.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-6 text-center text-slate-500">
+                          No players added for {currentSeason} yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredRoster.map((p) => {
+                        const gp = gpByPlayerKey[p.playerKey] || 0;
+                        const sCount = Array.isArray(p.seasons) ? p.seasons.length : 1;
+                        return (
+                          <tr
+                            key={p.id}
+                            onClick={() => loadPlayerIntoForm(p)}
+                            className={
+                              editingPlayerId === p.id
+                                ? 'bg-cyan-50/80 cursor-pointer'
+                                : 'hover:bg-cyan-50/40 cursor-pointer'
+                            }
+                          >
+                            <td className="py-2.5 px-1.5 text-center font-extrabold text-[#083344] tabular-nums">
+                              {p.no || '—'}
+                            </td>
+                            <td className="py-2.5 px-2 font-bold text-slate-900 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectPlayer?.(p.playerKey);
+                                }}
+                                className="hover:underline text-left cursor-pointer"
+                                title="View player stats"
+                              >
+                                {p.name}
+                              </button>
+                              {sCount > 1 && (
+                                <span className="ml-1.5 text-[10px] font-bold bg-emerald-100 text-emerald-900 px-1.5 py-0.5 rounded">
+                                  {sCount}Y
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-1.5 text-center text-slate-600">
+                              {p.year || '—'}
+                            </td>
+                            <td className="py-2.5 px-1.5 text-center font-semibold text-slate-700">
+                              {p.position || '—'}
+                            </td>
+                            <td className="py-2.5 px-1.5 text-center text-slate-600 whitespace-nowrap">
+                              {p.height || '—'}
+                            </td>
+                            <td className="py-2.5 px-2 text-slate-700">{p.hometown || '—'}</td>
+                            <td className="py-2.5 px-2 text-slate-600">{p.highSchool || '—'}</td>
+                            <td className="py-2.5 px-1.5 text-center tabular-nums text-slate-600">
+                              {gp || '—'}
+                            </td>
+                            <td
+                              className="py-2.5 px-1.5 text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingPlayerId === p.id) resetPlayerForm();
+                                  onDeletePlayer(p.id);
+                                }}
+                                className="inline-flex items-center text-rose-700 hover:text-rose-900 px-1.5 py-1 rounded hover:bg-rose-50 cursor-pointer"
+                                title="Delete player"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ================================================================= */}
+      {/* 2. SCHEDULE & GAMES SUB-SECTION                                   */}
+      {/* ================================================================= */}
+      {masterSection === 'schedule' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 space-y-4">
+            {/* Mass Schedule Importer */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
+                  Mass Schedule Importer
+                </h2>
+                <span className="text-[10px] font-bold bg-cyan-100 text-[#083344] px-2 py-0.5 rounded">
+                  TSV / TAB
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Paste rows from Excel/Sheets (optional tournament name flags an in-season tourney):
+              </p>
+              <div className="bg-slate-900 text-[#22d3ee] rounded-md px-2.5 py-2 text-[11px] font-mono overflow-x-auto whitespace-nowrap">
+                Date → Opponent → Site → Venue → CC → Post → Tournament
+              </div>
+              <textarea
+                rows={4}
+                value={bulkScheduleLines}
+                onChange={(e) => setBulkScheduleLines(e.target.value)}
+                placeholder={
+                  '11/9/2026\tPenn State Harrisburg\tHome\tBream Gym\tNo\tNo\t\n11/21/2026\tMessiah\tNeutral\tReading, Pa.\tNo\tNo\tTip-Off Tournament'
+                }
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono whitespace-pre overflow-x-auto"
+              />
+              <button
+                type="button"
+                onClick={handleBulkScheduleImport}
+                className="w-full bg-[#083344] hover:bg-[#0e4f68] text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+              >
+                Import Schedule to {currentSeason}
+              </button>
+            </div>
+
+            {/* Single Game Add / Edit Form */}
+            <form
+              onSubmit={handleGameSubmit}
+              className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  {editingGameId
+                    ? `Edit Game Metadata (${currentSeason})`
+                    : `Add Single Game (${currentSeason})`}
+                </h3>
+                {editingGameId && (
+                  <button
+                    type="button"
+                    onClick={resetGameForm}
+                    className="text-[11px] font-bold text-slate-500 hover:text-[#083344] underline cursor-pointer"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Opponent *</label>
+                <input
+                  type="text"
+                  value={opponent}
+                  onChange={(e) => setOpponent(e.target.value)}
+                  placeholder="e.g., Johns Hopkins"
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Position</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Date</label>
                   <input
-                    type="text"
-                    value={editing.position}
-                    onChange={(e) => setEditing({ ...editing, position: e.target.value })}
-                    placeholder="G, F, G/F, C"
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+                    type="date"
+                    value={gameDate}
+                    onChange={(e) => setGameDate(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Class Year</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Site</label>
                   <select
-                    value={editing.year}
-                    onChange={(e) => setEditing({ ...editing, year: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm bg-white"
+                    value={locationType}
+                    onChange={(e) => setLocationType(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
                   >
-                    <option value="">—</option>
-                    <option value="Fr.">Fr.</option>
-                    <option value="So.">So.</option>
-                    <option value="Jr.">Jr.</option>
-                    <option value="Sr.">Sr.</option>
-                    <option value="Gr.">Gr.</option>
+                    <option value="Home">Home</option>
+                    <option value="Away">Away</option>
+                    <option value="Neutral">Neutral</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Height</label>
-                  <input
-                    type="text"
-                    value={editing.height}
-                    onChange={(e) => setEditing({ ...editing, height: e.target.value })}
-                    placeholder="5-9"
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
-                  />
-                </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Hometown</label>
-                  <input
-                    type="text"
-                    value={editing.hometown}
-                    onChange={(e) => setEditing({ ...editing, hometown: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">High School</label>
-                  <input
-                    type="text"
-                    value={editing.highSchool}
-                    onChange={(e) => setEditing({ ...editing, highSchool: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
-                  />
-                </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Venue</label>
+                <input
+                  type="text"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="e.g., Bream Gym / Gettysburg, Pa."
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Major</label>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs font-semibold text-slate-700">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
-                    type="text"
-                    value={editing.major}
-                    onChange={(e) => setEditing({ ...editing, major: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+                    type="checkbox"
+                    checked={isConference}
+                    onChange={(e) => setIsConference(e.target.checked)}
                   />
-                </div>
+                  Centennial Conf.
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isPostseason}
+                    onChange={(e) => setIsPostseason(e.target.checked)}
+                  />
+                  Postseason
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isTournament}
+                    onChange={(e) => setIsTournament(e.target.checked)}
+                  />
+                  In-Season Tourney
+                </label>
+              </div>
+
+              {isTournament && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Pronunciation
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Tournament / Event Label
                   </label>
                   <input
                     type="text"
-                    value={editing.pronunciation}
-                    onChange={(e) => setEditing({ ...editing, pronunciation: e.target.value })}
-                    placeholder="e.g., ree-AH-lee"
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+                    value={tournamentName}
+                    onChange={(e) => setTournamentName(e.target.value)}
+                    placeholder="e.g., Gettysburg Tip-Off Tournament"
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
                   />
                 </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setEditing(null)}
-                  className="px-4 py-1.5 rounded-lg text-sm text-slate-700 hover:bg-slate-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-lg text-sm font-semibold bg-gc-navy text-white hover:bg-gc-navyLight"
-                >
-                  Save Player
-                </button>
-              </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+              >
+                {editingGameId ? 'Update Game' : `Add Game to ${currentSeason}`}
+              </button>
             </form>
+          </div>
+
+          {/* Schedule & Results Table */}
+          <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
+                {currentSeason} Schedule & Results ({seasonGames.length} Games)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Click any row to tag CC, Postseason, or In-Season Tournament
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 uppercase text-slate-500">
+                    <th className="py-2 px-2 text-left">Date</th>
+                    <th className="py-2 px-3 text-left">Opponent / Event</th>
+                    <th className="py-2 px-2 text-center">Site</th>
+                    <th className="py-2 px-2 text-center">Result</th>
+                    <th className="py-2 px-2 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {seasonGames.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-slate-500">
+                        No games scheduled or imported for {currentSeason} yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    seasonGames.map((g) => {
+                      const badge = getGameResultBadge(g);
+                      const isTourney =
+                        Boolean(g.isTournament) ||
+                        /tournament|classic|invitational|tip-off|holiday/i.test(
+                          g.tournamentName || g.schedNote || ''
+                        );
+                      const tourneyLabel = g.tournamentName || g.schedNote || '';
+
+                      return (
+                        <tr
+                          key={g.gameId}
+                          onClick={() => loadGameIntoForm(g)}
+                          className={
+                            editingGameId === g.gameId
+                              ? 'bg-cyan-50/80 cursor-pointer'
+                              : 'hover:bg-cyan-50/40 cursor-pointer'
+                          }
+                        >
+                          <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap tabular-nums">
+                            {g.displayDate || formatDisplayDate(g.isoDate)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-900">
+                                {g.locationType === 'Away' ? 'at ' : 'vs. '}
+                                {g.opponent}
+                              </span>
+                              {g.isConference && (
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
+                                  CC
+                                </span>
+                              )}
+                              {g.isPostseason && (
+                                <span className="text-[10px] font-bold bg-rose-100 text-rose-900 px-1.5 py-0.5 rounded">
+                                  POST
+                                </span>
+                              )}
+                              {isTourney && (
+                                <span className="text-[10px] font-bold bg-cyan-100 text-[#083344] px-1.5 py-0.5 rounded">
+                                  TOURNEY
+                                </span>
+                              )}
+                            </div>
+                            {(tourneyLabel || g.location) && (
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {[tourneyLabel, g.location].filter(Boolean).join(' • ')}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2 text-center uppercase text-slate-600">
+                            {g.locationType || (g.isNeutral ? 'Neutral' : 'Home')}
+                          </td>
+                          <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                            {badge ? (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums ${badge.className}`}
+                              >
+                                {badge.text}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">Upcoming</span>
+                            )}
+                          </td>
+                          <td
+                            className="py-2.5 px-2 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingGameId === g.gameId) resetGameForm();
+                                onDeleteGame(g.gameId);
+                              }}
+                              className="inline-flex items-center text-rose-700 hover:text-rose-900 px-2 py-1 rounded hover:bg-rose-50 cursor-pointer"
+                              title="Delete game"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Bulk Import Modal */}
-      {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-xl overflow-hidden border border-slate-200">
-            <div className="bg-gc-navy text-white px-5 py-3.5 flex items-center justify-between">
-              <h3 className="font-bold text-base">Bulk Import Roster (CSV / TSV)</h3>
+      {/* ================================================================= */}
+      {/* 3. SEASONS & RULESETS SUB-SECTION                                 */}
+      {/* ================================================================= */}
+      {masterSection === 'seasons' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSeasonRuleSubmit}
+            className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
+          >
+            <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
+              Add Season / Era Ruleset
+            </h2>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Season ID (e.g., 2014-15) *
+              </label>
+              <input
+                type="text"
+                value={newSeasonId}
+                onChange={(e) => setNewSeasonId(e.target.value)}
+                placeholder="2014-15"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Game Format</label>
+              <select
+                value={gameFormat}
+                onChange={(e) => setGameFormat(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="quarters">Quarters — 4 x 10 min (2015-16+)</option>
+                <option value="halves">Halves — 2 x 20 min (Pre-2015-16)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Head Coach</label>
+              <input
+                type="text"
+                value={seasonCoach}
+                onChange={(e) => setSeasonCoach(e.target.value)}
+                placeholder="Nate Davis"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full bg-[#083344] hover:bg-[#0e4f68] text-white font-bold text-sm py-2.5 rounded-md transition cursor-pointer"
+            >
+              Save Season Ruleset
+            </button>
+          </form>
+
+          <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344] mb-4">
+              Configured Seasons
+            </h2>
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <th className="py-2 px-3 text-left">Season</th>
+                  <th className="py-2 px-3 text-center">Format</th>
+                  <th className="py-2 px-3 text-left">Periods</th>
+                  <th className="py-2 px-3 text-left">Head Coach</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {seasonRules.map((s) => (
+                  <tr key={s.seasonId}>
+                    <td className="py-2.5 px-3 font-bold text-slate-900">{s.label}</td>
+                    <td className="py-2.5 px-3 text-center">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold ${
+                          s.format === 'halves'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-cyan-100 text-[#083344]'
+                        }`}
+                      >
+                        {s.format === 'halves' ? 'Halves' : 'Quarters'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-xs text-slate-600">{s.periodsLabel}</td>
+                    <td className="py-2.5 px-3 text-xs text-slate-700">{s.coach || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* CARRY-OVER RETURNERS MODAL                                        */}
+      {/* ================================================================= */}
+      {showCarryOverModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-xl w-full p-5 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-base font-extrabold text-[#083344]">
+                Carry Over Returning Players to {currentSeason}
+              </h3>
               <button
                 type="button"
-                onClick={() => setImportOpen(false)}
-                className="p-1.5 rounded hover:bg-white/15"
+                onClick={() => setShowCarryOverModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
               >
-                <X className="w-4 h-4" />
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3">
-              <p className="text-xs text-slate-600">
-                Paste rows directly from Google Sheets (tab-separated) or CSV in column order:
-                <code className="block mt-1 p-2 rounded bg-slate-100 text-[11px]">
-                  No | Name | Position | Year | Height | Hometown | High School | Major | Pronunciation
-                </code>
-              </p>
-              <textarea
-                rows={8}
-                value={importText}
-                onChange={(e) => setImportText(e.target.value)}
-                placeholder={'1\tOlivia Jones\tG\tSo.\t5-3\tAlexandria, Va.\tWest Potomac\tBusiness\t'}
-                className="w-full p-3 rounded-lg border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-gc-navy focus:outline-none"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setImportOpen(false)}
-                  className="px-4 py-1.5 rounded-lg text-sm text-slate-700 hover:bg-slate-100"
+
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-slate-700">From Season:</span>
+                <select
+                  value={carryOverSourceSeason}
+                  onChange={(e) => {
+                    const nextSrc = e.target.value;
+                    setCarryOverSourceSeason(nextSrc);
+                    const nextIds = roster
+                      .filter((p) => {
+                        const pSeasons =
+                          Array.isArray(p.seasons) && p.seasons.length ? p.seasons : [p.season];
+                        return pSeasons.includes(nextSrc) && !pSeasons.includes(currentSeason);
+                      })
+                      .map((p) => p.id);
+                    setCarryOverSelectedIds(nextIds);
+                  }}
+                  className="rounded border border-slate-300 px-2.5 py-1 font-bold"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBulkImport}
-                  className="px-4 py-1.5 rounded-lg text-sm font-semibold bg-gc-navy text-white hover:bg-gc-navyLight"
-                >
-                  Import Players
-                </button>
+                  {seasonOptions
+                    .filter((s) => s !== currentSeason)
+                    .map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                </select>
               </div>
+              <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={carryOverBumpClass}
+                  onChange={(e) => setCarryOverBumpClass(e.target.checked)}
+                />
+                Advance Class Year (Fr. → So., etc.)
+              </label>
+            </div>
+
+            <div className="overflow-y-auto flex-1 border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {availableCarryOverPlayers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  No additional players available from {carryOverSourceSeason || 'prior seasons'}.
+                </div>
+              ) : (
+                availableCarryOverPlayers.map((p) => {
+                  const checked = carryOverSelectedIds.includes(p.id);
+                  return (
+                    <label
+                      key={p.id}
+                      className="flex items-center justify-between px-3 py-2 text-xs hover:bg-slate-50 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setCarryOverSelectedIds((prev) => [...prev, p.id]);
+                            } else {
+                              setCarryOverSelectedIds((prev) =>
+                                prev.filter((id) => id !== p.id)
+                              );
+                            }
+                          }}
+                        />
+                        <strong className="text-slate-900">
+                          {p.no ? `#${p.no} ` : ''}
+                          {p.name}
+                        </strong>
+                      </span>
+                      <span className="text-slate-500">
+                        {p.position || '—'} • {p.year || '—'}
+                        {carryOverBumpClass && p.year ? ` → ${nextClassYear(p.year)}` : ''}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCarryOverModal(false)}
+                className="px-3.5 py-2 rounded-md text-xs font-bold bg-slate-100 text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!carryOverSelectedIds.length}
+                onClick={async () => {
+                  const updates = roster
+                    .filter((p) => carryOverSelectedIds.includes(p.id))
+                    .map((p) => {
+                      const prevSeasons =
+                        Array.isArray(p.seasons) && p.seasons.length ? p.seasons : [p.season];
+                      return {
+                        ...p,
+                        seasons: Array.from(new Set([...prevSeasons, currentSeason])),
+                        year: carryOverBumpClass ? nextClassYear(p.year) : p.year,
+                      };
+                    });
+                  await onBulkAddPlayers(updates);
+                  setShowCarryOverModal(false);
+                }}
+                className="px-4 py-2 rounded-md text-xs font-bold bg-[#083344] hover:bg-[#0e4f68] disabled:opacity-40 text-white cursor-pointer"
+              >
+                Carry Over {carryOverSelectedIds.length} Players
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MERGE DUPLICATE PLAYER MODAL                                      */}
+      {/* ================================================================= */}
+      {showMergeModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-base font-extrabold text-[#083344]">Merge Duplicate Player</h3>
+              <button
+                type="button"
+                onClick={() => setShowMergeModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Keep Primary Profile</label>
+                <select
+                  value={mergePrimaryId}
+                  onChange={(e) => setMergePrimaryId(e.target.value)}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {roster.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.no ? `#${p.no} ` : ''}
+                      {p.name} ({p.season || currentSeason})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Merge & Remove Duplicate
+                </label>
+                <select
+                  value={mergeDuplicateId}
+                  onChange={(e) => setMergeDuplicateId(e.target.value)}
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
+                >
+                  {roster.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.no ? `#${p.no} ` : ''}
+                      {p.name} ({p.season || currentSeason})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowMergeModal(false)}
+                className="px-3.5 py-2 rounded-md text-xs font-bold bg-slate-100 text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !mergePrimaryId || !mergeDuplicateId || mergePrimaryId === mergeDuplicateId
+                }
+                onClick={async () => {
+                  await onMergePlayers(mergePrimaryId, mergeDuplicateId);
+                  setShowMergeModal(false);
+                }}
+                className="px-4 py-2 rounded-md text-xs font-bold bg-[#083344] hover:bg-[#0e4f68] disabled:opacity-40 text-white cursor-pointer"
+              >
+                Merge Profiles
+              </button>
             </div>
           </div>
         </div>
