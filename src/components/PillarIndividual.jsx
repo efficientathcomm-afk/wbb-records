@@ -7,6 +7,7 @@ import {
   formatPerGame,
 } from '../utils/formatters.js';
 import {
+  buildLatestRosterMap,
   computeIndHighs,
   computeIndLastTime,
   computeIndSuperlatives,
@@ -45,9 +46,39 @@ export default function PillarIndividual({
   const [sortDir, setSortDir] = useState('desc');
   const [totalsScope, setTotalsScope] = useState('season');
   const [streakMode, setStreakMode] = useState('current');
+  const [currentOnly, setCurrentOnly] = useState(true);
   const [copiedId, setCopiedId] = useState(null);
 
-  const rosterByKey = useMemo(() => new Map(roster.map((p) => [p.playerKey, p])), [roster]);
+  // Always resolve jersey numbers and bios from the most recent season
+  const rosterByKey = useMemo(
+    () => buildLatestRosterMap(roster, playerGames),
+    [roster, playerGames]
+  );
+
+  // Set of playerKeys active in the current season (on roster OR played in currentSeason)
+  const currentSeasonKeys = useMemo(() => {
+    const keys = new Set();
+    for (const p of roster) {
+      if (!p?.playerKey) continue;
+      const inSeason =
+        p.season === currentSeason ||
+        (Array.isArray(p.seasons) && p.seasons.includes(currentSeason));
+      if (inSeason) keys.add(p.playerKey);
+    }
+    for (const pg of playerGames) {
+      if (!pg.isTeam && pg.isTargetTeam !== false && (pg.gp || 0) > 0 && pg.season === currentSeason) {
+        keys.add(pg.playerKey);
+      }
+    }
+    return keys;
+  }, [roster, playerGames, currentSeason]);
+
+  // Roster passed to all sub-reports & TSV exports (respects Current Players Only toggle)
+  const activeRoster = useMemo(() => {
+    const allLatest = Array.from(rosterByKey.values());
+    if (!currentOnly) return allLatest;
+    return allLatest.filter((p) => currentSeasonKeys.has(p.playerKey));
+  }, [rosterByKey, currentOnly, currentSeasonKeys]);
 
   async function handleCopy(id, text) {
     await copyTextToClipboard(text);
@@ -82,6 +113,7 @@ export default function PillarIndividual({
     const map = new Map();
     for (const pg of playerGames) {
       if (pg.isTeam || !pg.isTargetTeam || pg.gp <= 0) continue;
+      if (currentOnly && !currentSeasonKeys.has(pg.playerKey)) continue;
       if (!map.has(pg.playerKey)) {
         const bio = rosterByKey.get(pg.playerKey) || {};
         map.set(pg.playerKey, {
@@ -110,7 +142,7 @@ export default function PillarIndividual({
       fg3PctNum: r.fga3 > 0 ? r.fgm3 / r.fga3 : -1,
       ftPctNum: r.fta > 0 ? r.ftm / r.fta : -1,
     }));
-  }, [playerGames, rosterByKey]);
+  }, [playerGames, rosterByKey, currentOnly, currentSeasonKeys]);
 
   const sortedTotals = useMemo(() => {
     const arr = [...seasonTotalsTable];
@@ -122,20 +154,20 @@ export default function PillarIndividual({
     return arr;
   }, [seasonTotalsTable, sortCol, sortDir]);
 
-  const indHighs = useMemo(() => computeIndHighs(roster, playerGames, currentSeason), [roster, playerGames, currentSeason]);
+  const indHighs = useMemo(() => computeIndHighs(activeRoster, playerGames, currentSeason), [activeRoster, playerGames, currentSeason]);
   const totalsSections = useMemo(
-    () => computeIndTotals(roster, playerGames, currentSeason, totalsScope),
-    [roster, playerGames, currentSeason, totalsScope]
+    () => computeIndTotals(activeRoster, playerGames, currentSeason, totalsScope),
+    [activeRoster, playerGames, currentSeason, totalsScope]
   );
   const indSuperlatives = useMemo(
-    () => computeIndSuperlatives(roster, playerGames, currentSeason),
-    [roster, playerGames, currentSeason]
+    () => computeIndSuperlatives(activeRoster, playerGames, currentSeason),
+    [activeRoster, playerGames, currentSeason]
   );
-  const indLastTime = useMemo(() => computeIndLastTime(roster, playerGames), [roster, playerGames]);
-  const overallLastTime = useMemo(() => computeOverallLastTime(roster, playerGames), [roster, playerGames]);
+  const indLastTime = useMemo(() => computeIndLastTime(activeRoster, playerGames), [activeRoster, playerGames]);
+  const overallLastTime = useMemo(() => computeOverallLastTime(activeRoster, playerGames), [activeRoster, playerGames]);
   const streakSections = useMemo(
-    () => computeStreaks(roster, playerGames, streakMode),
-    [roster, playerGames, streakMode]
+    () => computeStreaks(activeRoster, playerGames, streakMode),
+    [activeRoster, playerGames, streakMode]
   );
 
   function handleSort(col) {
@@ -313,10 +345,18 @@ export default function PillarIndividual({
         <div>
           <h2 className="text-lg font-bold text-gc-navy">Individual Statistics Compiler</h2>
           <p className="text-xs text-slate-500">
-            Season/Career Highs with <code>2x</code> tie notation &amp; <code>&quot;Same&quot;</code>,
-            Totals, Superlatives, Last Time, and Current/Longest Streaks.
+            Always displays most recent season jersey number &bull; Season/Career Highs with <code>2x</code> tie notation, Totals, Superlatives, Last Time &amp; Streaks.
           </p>
         </div>
+        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-[#083344] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={currentOnly}
+            onChange={(e) => setCurrentOnly(e.target.checked)}
+            className="rounded border-slate-300 text-[#083344] focus:ring-[#22d3ee]"
+          />
+          <span>Current Players Only ({currentSeason})</span>
+        </label>
       </div>
 
       {/* Sub-tabs */}
@@ -410,7 +450,7 @@ export default function PillarIndividual({
               Matches <code>Career and Season Highs Report.tsv</code> with bio header, pronunciation, ties, and &quot;Same&quot;.
             </span>
             {renderExport('ind_highs', 'Career and Season Highs Report.tsv', () =>
-              buildIndHighsTsv(roster, playerGames, currentSeason)
+              buildIndHighsTsv(activeRoster, playerGames, currentSeason)
             )}
           </div>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -475,7 +515,7 @@ export default function PillarIndividual({
             {renderExport(
               totalsScope === 'season' ? 'season_totals' : 'career_totals',
               totalsScope === 'season' ? 'Season Totals Report.tsv' : 'Career Totals Report.tsv',
-              () => buildIndTotalsTsv(roster, playerGames, currentSeason, totalsScope)
+              () => buildIndTotalsTsv(activeRoster, playerGames, currentSeason, totalsScope)
             )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -509,7 +549,7 @@ export default function PillarIndividual({
             <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-gc-navy">Overall Last Time (Team-Wide)</h3>
               {renderExport('overall_lt', 'Overall Last Time Report.tsv', () =>
-                buildOverallLastTimeTsv(roster, playerGames)
+                buildOverallLastTimeTsv(activeRoster, playerGames)
               )}
             </div>
             <div className="overflow-x-auto">
@@ -532,10 +572,10 @@ export default function PillarIndividual({
             <span className="text-xs font-semibold text-slate-700">Individual Superlatives &amp; Last Time</span>
             <div className="flex flex-wrap gap-2">
               {renderExport('ind_sup', 'Superlatives Report.tsv', () =>
-                buildIndSuperlativesTsv(roster, playerGames, currentSeason)
+                buildIndSuperlativesTsv(activeRoster, playerGames, currentSeason)
               )}
               {renderExport('ind_lt', 'Individual Last Time Report.tsv', () =>
-                buildIndLastTimeTsv(roster, playerGames)
+                buildIndLastTimeTsv(activeRoster, playerGames)
               )}
             </div>
           </div>
@@ -598,7 +638,7 @@ export default function PillarIndividual({
             {renderExport(
               streakMode === 'current' ? 'cur_streaks' : 'long_streaks',
               streakMode === 'current' ? 'Current Streaks Report.tsv' : 'Longest Streaks Report.tsv',
-              () => buildStreaksTsv(roster, playerGames, streakMode)
+              () => buildStreaksTsv(activeRoster, playerGames, streakMode)
             )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
