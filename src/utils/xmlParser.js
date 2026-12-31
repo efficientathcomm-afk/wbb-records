@@ -212,10 +212,12 @@ function detectFirstPointsTeam(root, targetTeamId) {
  * @param {string} xmlText - Raw XML file content
  * @param {object} options
  * @param {string} [options.targetTeamId='GC'] - Default team ID to treat as "our" team
+ * @param {'AUTO'|'H'|'V'} [options.targetSide='AUTO'] - Explicit team side override
  * @param {string} [options.fileName=''] - Original filename
  */
 export function parseBasketballXml(xmlText, options = {}) {
   const targetTeamId = (options.targetTeamId || 'GC').trim().toUpperCase();
+  const targetSide = String(options.targetSide || 'AUTO').trim().toUpperCase();
   const fileName = options.fileName || '';
 
   const parser = new DOMParser();
@@ -278,12 +280,50 @@ export function parseBasketballXml(xmlText, options = {}) {
   const visEl = teamEls.find((t) => strAttr(t, 'vh').toUpperCase() === 'V') || teamEls[0];
   const homeEl = teamEls.find((t) => strAttr(t, 'vh').toUpperCase() === 'H') || teamEls[1];
 
-  const isTargetVis = strAttr(visEl, 'id').toUpperCase() === targetTeamId;
-  const isTargetHome = strAttr(homeEl, 'id').toUpperCase() === targetTeamId;
-  const targetMatch = isTargetVis || isTargetHome;
+  function matchesTargetTeam(el) {
+    if (!el) return '';
+    const id = strAttr(el, 'id').toUpperCase();
+    const name = strAttr(el, 'name').toLowerCase();
+    const code = strAttr(el, 'code').toUpperCase();
+    const ncaaTeamId = strAttr(el, 'ncaa_team_id').toUpperCase();
+    const schoolCode = strAttr(el, 'ncaa_school_code').toUpperCase();
+    if (id && id === targetTeamId) return 'id';
+    if (targetTeamId === 'GC' || targetTeamId === 'GETTYSBURG') {
+      if (name.includes('gettysburg')) return 'name';
+      if (code === '104920' || ncaaTeamId === '104920') return 'ncaa_team_id';
+      if (schoolCode === '258') return 'ncaa_school_code';
+    } else if (targetTeamId && name.includes(targetTeamId.toLowerCase())) {
+      return 'name';
+    }
+    return '';
+  }
 
-  const targetEl = isTargetVis ? visEl : isTargetHome ? homeEl : homeEl;
-  const oppEl = targetEl === visEl ? homeEl : visEl;
+  let targetEl = homeEl;
+  let targetMatch = false;
+  let targetMatchMethod = 'fallback';
+  if (targetSide === 'V') {
+    targetEl = visEl;
+    targetMatch = true;
+    targetMatchMethod = 'manual-V';
+  } else if (targetSide === 'H') {
+    targetEl = homeEl;
+    targetMatch = true;
+    targetMatchMethod = 'manual-H';
+  } else {
+    const visReason = matchesTargetTeam(visEl);
+    const homeReason = matchesTargetTeam(homeEl);
+    if (visReason) {
+      targetEl = visEl;
+      targetMatch = true;
+      targetMatchMethod = visReason;
+    } else if (homeReason) {
+      targetEl = homeEl;
+      targetMatch = true;
+      targetMatchMethod = homeReason;
+    }
+  }
+  const isTargetVis = targetEl === visEl;
+  const oppEl = isTargetVis ? homeEl : visEl;
 
   const effectiveTargetId = strAttr(targetEl, 'id') || targetTeamId;
   const locationType = isNeutral ? 'N' : targetEl === homeEl ? 'H' : 'A';
@@ -362,6 +402,8 @@ export function parseBasketballXml(xmlText, options = {}) {
     opponentRecord: strAttr(oppEl, 'record'),
     opponentRank: oppRankRaw ? parseInt(oppRankRaw, 10) || '' : '',
     targetMatch,
+    targetMatchMethod,
+    targetSide: isTargetVis ? 'V' : 'H',
     locationType,
     isConference,
     isNeutral,
