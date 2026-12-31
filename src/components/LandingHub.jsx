@@ -46,10 +46,11 @@ export default function LandingHub({
     let neutral = 0;
 
     for (const g of seasonGames) {
-      const gc = Number(g.gcScore ?? g.teamScore ?? 0);
+      const target = Number(g.targetScore ?? g.gcScore ?? g.teamScore ?? 0);
       const opp = Number(g.oppScore ?? 0);
-      const isWin = gc > opp;
-      const isLoss = gc < opp;
+      const res = String(g.result || '').toUpperCase();
+      const isWin = res === 'W' || (!res && target > opp);
+      const isLoss = res === 'L' || (!res && target < opp);
 
       if (isWin) {
         w += 1;
@@ -59,10 +60,10 @@ export default function LandingHub({
         if (g.isConference) ccL += 1;
       }
 
-      const loc = String(g.siteType || g.locationType || g.venueType || '').toLowerCase();
+      const loc = String(g.locationType || g.siteType || '').toLowerCase();
       if (loc.startsWith('h')) home += 1;
       else if (loc.startsWith('a')) away += 1;
-      else if (loc.startsWith('n')) neutral += 1;
+      else if (loc.startsWith('n') || g.isNeutral) neutral += 1;
     }
 
     const activePlayerKeys = new Set(seasonPlayerGames.map((pg) => pg.playerKey));
