@@ -322,7 +322,6 @@ export default function PillarIngestion({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-bold text-sm text-slate-900">
-                            {g.targetRank ? `#${g.targetRank} ` : ''}
                             {formatOpponentLabel(g.opponent, g.locationType)}
                             {g.opponentRank ? ` (#${g.opponentRank})` : ''}
                           </span>
