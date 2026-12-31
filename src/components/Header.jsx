@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ClipboardList,
   Cloud,
   CloudOff,
   Database,
   HardDrive,
   Home,
   Layers,
+  Radio,
   RefreshCw,
   Search,
   Settings,
@@ -18,7 +18,7 @@ import BasketballIcon from './BasketballIcon.jsx';
 export const PILLAR_NAV = [
   {
     id: 'roster',
-    label: '1. Roster & Bios',
+    label: '1. Master Data',
     icon: Database,
     activeClass: 'bg-cyan-600 text-white shadow-sm',
   },
@@ -29,14 +29,14 @@ export const PILLAR_NAV = [
     activeClass: 'bg-amber-500 text-slate-950 shadow-sm',
   },
   {
-    id: 'team',
-    label: '3. Team & Splits',
-    icon: ClipboardList,
+    id: 'live',
+    label: '3. Live Game Check',
+    icon: Radio,
     activeClass: 'bg-indigo-600 text-white shadow-sm',
   },
   {
-    id: 'individual',
-    label: '4. Individual Stats',
+    id: 'reports',
+    label: '4. Enhanced Reports',
     icon: Layers,
     activeClass: 'bg-emerald-600 text-white shadow-sm',
   },
@@ -102,7 +102,7 @@ export default function Header({
           </div>
           <div className="min-w-0">
             <h1 className="text-sm sm:text-base font-extrabold tracking-tight leading-tight truncate group-hover:text-[#22d3ee] transition">
-              Gettysburg Women's Basketball Command Hub
+              Gettysburg Women&apos;s Basketball Command Hub
             </h1>
             <p className="text-[11px] text-cyan-200/80 hidden sm:block">
               Program History and Records
