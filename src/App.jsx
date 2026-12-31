@@ -24,11 +24,13 @@ import {
   updateSingleGame,
   upsertGamesBatch,
 } from './utils/storage.js';
+import { loadSportAllTimeResults } from './utils/resultsStorage.js';
 import { SEED_ROSTER_2026_27 } from './data/seedRoster202627.js';
 
 export default function App() {
   const [activePillar, setActivePillar] = useState('home');
   const [games, setGames] = useState([]);
+  const [allTimeGames, setAllTimeGames] = useState([]);
   const [playerGames, setPlayerGames] = useState([]);
   const [roster, setRoster] = useState([]);
   const [seasonRules, setSeasonRules] = useState(DEFAULT_SEASON_RULES);
@@ -43,9 +45,15 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState('');
 
+  async function refreshAllTimeResults() {
+    const res = await loadSportAllTimeResults('WBB');
+    setAllTimeGames(Array.isArray(res.games) ? res.games : []);
+    return res;
+  }
+
   async function fetchFromFirebase() {
     setCloudStatus('syncing');
-    const data = await loadAllData();
+    const [data] = await Promise.all([loadAllData(), refreshAllTimeResults()]);
     setGames(data.games);
     setPlayerGames(data.playerGames);
     setRoster(data.roster);
@@ -352,6 +360,14 @@ export default function App() {
             roster={roster}
             playerGames={playerGames}
             currentSeason={activeSeasonProp}
+            currentCoach={settings.currentCoach || DEFAULT_SETTINGS.currentCoach}
+            allTimeGames={allTimeGames}
+            onAllTimeImported={async () => {
+              const res = await refreshAllTimeResults();
+              setStatusBanner(
+                `Refreshed all-time WBB results (${res.games.length.toLocaleString()} games).`
+              );
+            }}
             selectedPlayerKey={selectedPlayerKey}
             onSelectPlayer={setSelectedPlayerKey}
           />
