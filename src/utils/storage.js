@@ -15,6 +15,7 @@ const KEYS = {
   playerGames: 'wbb_hub_player_games_v1',
   roster: 'wbb_hub_roster_v1',
   settings: 'wbb_hub_settings_v1',
+  seasonRules: 'wbb_hub_season_rules_v1',
 };
 
 export const COLLECTIONS = {
@@ -22,6 +23,7 @@ export const COLLECTIONS = {
   playerGames: 'wbb_player_games',
   roster: 'wbb_roster',
   settings: 'wbb_settings',
+  seasonRules: 'wbb_season_rules',
 };
 
 export const DEFAULT_SETTINGS = {
@@ -30,6 +32,16 @@ export const DEFAULT_SETTINGS = {
   currentCoach: 'Nate Davis',
   includeZeroGpPlayers: false,
 };
+
+export const DEFAULT_SEASON_RULES = [
+  {
+    seasonId: '2026-27',
+    label: '2026-27',
+    format: 'quarters', // 'quarters' (2015-16+) or 'halves' (pre-2015-16)
+    periodsLabel: '4 x 10 min Quarters',
+    coach: 'Nate Davis',
+  },
+];
 
 function readLocal(key, fallback) {
   try {
@@ -63,10 +75,16 @@ export async function loadAllData() {
   let playerGames = readLocal(KEYS.playerGames, []);
   let roster = readLocal(KEYS.roster, null);
   let settings = { ...DEFAULT_SETTINGS, ...readLocal(KEYS.settings, {}) };
+  let seasonRules = readLocal(KEYS.seasonRules, null);
 
   if (roster === null) {
     roster = SEED_ROSTER_2026_27;
     writeLocal(KEYS.roster, roster);
+  }
+
+  if (!Array.isArray(seasonRules) || seasonRules.length === 0) {
+    seasonRules = DEFAULT_SEASON_RULES;
+    writeLocal(KEYS.seasonRules, seasonRules);
   }
 
   let source = 'localStorage';
@@ -74,16 +92,18 @@ export async function loadAllData() {
 
   if (isFirebaseConfigured && db) {
     try {
-      const [gSnap, pgSnap, rSnap, sSnap] = await Promise.all([
+      const [gSnap, pgSnap, rSnap, sSnap, srSnap] = await Promise.all([
         getDocs(collection(db, COLLECTIONS.games)),
         getDocs(collection(db, COLLECTIONS.playerGames)),
         getDocs(collection(db, COLLECTIONS.roster)),
         getDoc(doc(db, COLLECTIONS.settings, 'global')),
+        getDocs(collection(db, COLLECTIONS.seasonRules)),
       ]);
       const fbGames = gSnap.docs.map((d) => d.data());
       const fbPlayerGames = pgSnap.docs.map((d) => d.data());
       const fbRoster = rSnap.docs.map((d) => d.data());
       const fbSettings = sSnap.exists() ? sSnap.data() : null;
+      const fbRules = srSnap.docs.map((d) => d.data());
 
       if (fbGames.length || fbPlayerGames.length || fbRoster.length) {
         games = fbGames.sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
@@ -97,6 +117,12 @@ export async function loadAllData() {
         settings = { ...DEFAULT_SETTINGS, ...fbSettings };
         writeLocal(KEYS.settings, settings);
       }
+      if (fbRules.length) {
+        seasonRules = fbRules.sort((a, b) =>
+          (b.seasonId || '').localeCompare(a.seasonId || '')
+        );
+        writeLocal(KEYS.seasonRules, seasonRules);
+      }
       source = 'firebase';
     } catch (err) {
       syncError = err?.message || 'Firestore read failed';
@@ -104,10 +130,47 @@ export async function loadAllData() {
     }
   }
 
-  return { games, playerGames, roster, settings, source, syncError };
+  return { games, playerGames, roster, settings, seasonRules, source, syncError };
 }
 
-export async function syncLocalToFirestore({ games, playerGames, roster, settings }) {
+export async function saveSeasonRule(rule, existingRules = []) {
+  const normalized = {
+    seasonId: String(rule.seasonId || '').trim(),
+    label: String(rule.label || rule.seasonId || '').trim(),
+    format: rule.format === 'halves' ? 'halves' : 'quarters',
+    periodsLabel:
+      rule.format === 'halves' ? '2 x 20 min Halves' : '4 x 10 min Quarters',
+    coach: String(rule.coach || DEFAULT_SETTINGS.currentCoach).trim(),
+  };
+
+  const map = new Map(existingRules.map((r) => [r.seasonId, r]));
+  map.set(normalized.seasonId, normalized);
+  const nextRules = Array.from(map.values()).sort((a, b) =>
+    (b.seasonId || '').localeCompare(a.seasonId || '')
+  );
+
+  writeLocal(KEYS.seasonRules, nextRules);
+
+  if (isFirebaseConfigured && db) {
+    try {
+      await setDoc(doc(db, COLLECTIONS.seasonRules, normalized.seasonId), normalized, {
+        merge: true,
+      });
+    } catch (err) {
+      console.warn('Firestore season rule save failed:', err);
+    }
+  }
+
+  return nextRules;
+}
+
+export async function syncLocalToFirestore({
+  games,
+  playerGames,
+  roster,
+  settings,
+  seasonRules = [],
+}) {
   if (!isFirebaseConfigured || !db) {
     return { ok: false, error: 'Firebase environment variables are not configured.' };
   }
@@ -116,6 +179,11 @@ export async function syncLocalToFirestore({ games, playerGames, roster, setting
       ...roster.map((p) => ({ col: COLLECTIONS.roster, id: String(p.id), data: p })),
       ...games.map((g) => ({ col: COLLECTIONS.games, id: String(g.gameId), data: g })),
       ...playerGames.map((pg) => ({ col: COLLECTIONS.playerGames, id: String(pg.id), data: pg })),
+      ...seasonRules.map((sr) => ({
+        col: COLLECTIONS.seasonRules,
+        id: String(sr.seasonId),
+        data: sr,
+      })),
       { col: COLLECTIONS.settings, id: 'global', data: settings },
     ];
     await commitDocsInChunks(docsToWrite);
@@ -184,7 +252,13 @@ export async function upsertGamesBatch(parsedEntries, existingGames, existingPla
 }
 
 export async function updateSingleGame(updatedGame, existingGames) {
-  const nextGames = existingGames.map((g) => (g.gameId === updatedGame.gameId ? updatedGame : g));
+  const exists = existingGames.some((g) => g.gameId === updatedGame.gameId);
+  const nextGames = (
+    exists
+      ? existingGames.map((g) => (g.gameId === updatedGame.gameId ? updatedGame : g))
+      : [updatedGame, ...existingGames]
+  ).sort((a, b) => (b.isoDate || '').localeCompare(a.isoDate || ''));
+
   writeLocal(KEYS.games, nextGames);
   if (isFirebaseConfigured && db) {
     try {
@@ -254,12 +328,13 @@ export async function deleteRosterPlayer(playerId, existingRoster) {
   return nextRoster;
 }
 
-export function exportBackupJson({ games, playerGames, roster, settings }) {
+export function exportBackupJson({ games, playerGames, roster, settings, seasonRules = [] }) {
   const payload = {
     app: 'gettysburg-wbb-command-hub',
     version: 2,
     exportedAt: new Date().toISOString(),
     settings,
+    seasonRules,
     roster,
     games,
     playerGames,
@@ -278,15 +353,20 @@ export async function restoreBackupJson(data) {
   const playerGames = Array.isArray(data.playerGames) ? data.playerGames : [];
   const roster = Array.isArray(data.roster) ? data.roster : [];
   const settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+  const seasonRules =
+    Array.isArray(data.seasonRules) && data.seasonRules.length
+      ? data.seasonRules
+      : DEFAULT_SEASON_RULES;
 
   writeLocal(KEYS.games, games);
   writeLocal(KEYS.playerGames, playerGames);
   writeLocal(KEYS.roster, roster);
   writeLocal(KEYS.settings, settings);
+  writeLocal(KEYS.seasonRules, seasonRules);
 
   if (isFirebaseConfigured && db) {
-    await syncLocalToFirestore({ games, playerGames, roster, settings });
+    await syncLocalToFirestore({ games, playerGames, roster, settings, seasonRules });
   }
 
-  return { games, playerGames, roster, settings };
+  return { games, playerGames, roster, settings, seasonRules };
 }
