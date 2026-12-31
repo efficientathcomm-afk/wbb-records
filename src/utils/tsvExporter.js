@@ -11,10 +11,53 @@ import {
   computeTopRecords,
 } from './reportsEngine.js';
 
-export function buildRecordWhenTsv(games, currentSeason) {
-  return computeRecordWhen(games, currentSeason)
-    .map((r) => `${r.label}\t${r.season.text}\t${r.era.text}`)
-    .join('\n');
+const EMPTY_RECORD = { w: 0, l: 0, pct: '.---', text: '0-0 (.---)' };
+
+/**
+ * Helper to build a 3-column Record When Matrix (Season | Coach | All-Time)
+ * without duplicating situational rules from reportsEngine.js.
+ */
+export function buildRecordWhenThreeCol(
+  games = [],
+  currentSeason = '2026-27',
+  selectedCoach = 'Nate Davis',
+  allTimeGames = null
+) {
+  const allSource =
+    Array.isArray(allTimeGames) && allTimeGames.length > 0 ? allTimeGames : games;
+
+  const hasCoachTags = allSource.some((g) => String(g.coach || '').trim().length > 0);
+  const coachSource = hasCoachTags
+    ? allSource.filter(
+        (g) =>
+          String(g.coach || '').trim().toLowerCase() ===
+          String(selectedCoach || '').trim().toLowerCase()
+      )
+    : allSource;
+
+  const baseRows = computeRecordWhen(allSource, currentSeason);
+  const coachRows = computeRecordWhen(coachSource, currentSeason);
+  const coachMap = new Map(coachRows.map((r) => [r.label, r.era]));
+
+  return baseRows.map((r) => ({
+    label: r.label,
+    season: r.season || EMPTY_RECORD,
+    coach: coachMap.get(r.label) || EMPTY_RECORD,
+    allTime: r.era || EMPTY_RECORD,
+  }));
+}
+
+export function buildRecordWhenTsv(
+  games,
+  currentSeason,
+  selectedCoach = 'Nate Davis',
+  allTimeGames = null
+) {
+  const header = ['Situation', currentSeason, `Under ${selectedCoach}`, 'All-Time'].join('\t');
+  const rows = buildRecordWhenThreeCol(games, currentSeason, selectedCoach, allTimeGames).map(
+    (r) => `${r.label}\t${r.season.text}\t${r.coach.text}\t${r.allTime.text}`
+  );
+  return [header, ...rows].join('\n');
 }
 
 export function buildTeamSuperlativesTsv(games, currentSeason) {
@@ -128,10 +171,13 @@ export const ALL_13_REPORTS = [
   { id: 'career_records', filename: 'Career Records - Totals.tsv', label: 'Career Records - Totals', category: 'Records' },
 ];
 
-export function generateReportTsv(reportId, { games, playerGames, roster, currentSeason }) {
+export function generateReportTsv(
+  reportId,
+  { games, playerGames, roster, currentSeason, currentCoach = 'Nate Davis', allTimeGames = null }
+) {
   switch (reportId) {
     case 'record_when':
-      return buildRecordWhenTsv(games, currentSeason);
+      return buildRecordWhenTsv(games, currentSeason, currentCoach, allTimeGames);
     case 'team_superlative':
       return buildTeamSuperlativesTsv(games, currentSeason);
     case 'team_last_time':
