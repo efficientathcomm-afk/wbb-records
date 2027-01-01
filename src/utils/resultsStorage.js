@@ -392,3 +392,66 @@ export function getResultsConnectionStatus() {
     missingKeys: resultsFirebaseDiagnostics?.missingKeys || [],
   };
 }
+
+/**
+ * Converts parsed XML game objects into shared `alltime_results` rows and merges
+ * them into `resultsDb` (using `{ merge: true }` so curated historical fields like
+ * `postseason`, `coach`, or rankings are preserved when re-importing past XMLs).
+ */
+export async function saveGameResultsToSharedDb(
+  xmlGames = [],
+  { sportAbbr = 'WBB', defaultCoach = '' } = {}
+) {
+  if (!Array.isArray(xmlGames) || xmlGames.length === 0) {
+    return { ok: true, source: 'none', count: 0 };
+  }
+
+  const sport = String(sportAbbr || 'WBB').trim().toUpperCase();
+  const rows = xmlGames
+    .filter((g) => g && g.isoDate && g.opponent)
+    .map((g) => {
+      const isoDate = toIsoDate(g.isoDate);
+      const gameNum = toNumOrNull(g.gameNum) ?? 1;
+      const targetScore = toNumOrNull(g.targetScore);
+      const oppScore = toNumOrNull(g.oppScore);
+      let result = g.result || '';
+      if (!result && targetScore !== null && oppScore !== null) {
+        if (targetScore > oppScore) result = 'W';
+        else if (targetScore < oppScore) result = 'L';
+        else result = 'T';
+      }
+
+      const row = {
+        id: `${sport}_${isoDate}_${gameNum}_${slugify(g.opponent)}`,
+        sport,
+        isoDate,
+        displayDate: isoDate,
+        gameNum,
+        opponent: String(g.opponent).trim(),
+        targetScore,
+        oppScore,
+        result,
+        locationType: g.locationType || '',
+        isConference: Boolean(g.isConference),
+        season: String(g.season || '').trim() || inferSeasonFromDate(isoDate),
+        otCount: Number(g.otCount || 0),
+        source: 'xml_auto_sync',
+      };
+
+      // Only write optional fields when populated so merge:true never wipes curated values
+      if (g.startTime) row.startTime = String(g.startTime).trim();
+      if (g.targetRank != null) row.targetRank = toNumOrNull(g.targetRank);
+      if (g.opponentRank != null) row.opponentRank = toNumOrNull(g.opponentRank);
+      if (g.otCount > 0) row.ot = g.otCount === 1 ? 'OT' : `${g.otCount}OT`;
+      if (g.coach || defaultCoach) row.coach = String(g.coach || defaultCoach).trim();
+
+      return row;
+    });
+
+  if (rows.length === 0) {
+    return { ok: true, source: 'none', count: 0 };
+  }
+
+  return saveAllTimeBatch('results', rows);
+}
+
