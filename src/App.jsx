@@ -24,7 +24,7 @@ import {
   updateSingleGame,
   upsertGamesBatch,
 } from './utils/storage.js';
-import { loadSportAllTimeResults } from './utils/resultsStorage.js';
+import { loadSportAllTimeResults, saveGameResultsToSharedDb } from './utils/resultsStorage.js';
 import { SEED_ROSTER_2026_27 } from './data/seedRoster202627.js';
 
 export default function App() {
@@ -171,16 +171,34 @@ export default function App() {
     const res = await upsertGamesBatch(parsedEntries, games, playerGames);
     setGames(res.games);
     setPlayerGames(res.playerGames);
+
+    const committedGames = parsedEntries.map((entry) => entry.game).filter(Boolean);
+    let sharedSuffix = '';
+    try {
+      const sharedRes = await saveGameResultsToSharedDb(committedGames, {
+        sportAbbr: 'WBB',
+        defaultCoach: settings.currentCoach || DEFAULT_SETTINGS.currentCoach,
+      });
+      if (sharedRes.ok && sharedRes.source === 'resultsDb') {
+        sharedSuffix = ` + synced to alltime_results`;
+        refreshAllTimeResults().catch(() => {});
+      } else if (!sharedRes.ok) {
+        sharedSuffix = ` (alltime_results sync failed: ${sharedRes.error})`;
+      }
+    } catch (err) {
+      sharedSuffix = ` (alltime_results sync error: ${err?.message || 'unknown'})`;
+    }
+
     if (res.syncError) {
       setCloudStatus('error');
       setCloudSourceDetail(`Firestore error: ${res.syncError}`);
       setStatusBanner(
-        `Saved ${parsedEntries.length} game${parsedEntries.length === 1 ? '' : 's'} locally (${res.syncError})`
+        `Saved ${parsedEntries.length} game${parsedEntries.length === 1 ? '' : 's'} locally (${res.syncError})${sharedSuffix}`
       );
     } else {
       if (res.synced) setCloudStatus('synced');
       setStatusBanner(
-        `Imported ${parsedEntries.length} game${parsedEntries.length === 1 ? '' : 's'} (${res.synced ? 'Firestore' : 'Local'}).`
+        `Imported ${parsedEntries.length} game${parsedEntries.length === 1 ? '' : 's'} (${res.synced ? 'Firestore' : 'Local'})${sharedSuffix}.`
       );
     }
   }
