@@ -13,6 +13,86 @@ import {
 
 const EMPTY_RECORD = { w: 0, l: 0, pct: '.---', text: '0-0 (.---)' };
 
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/^#\d+\s+/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Merges historical resultsDb rows (`allTimeGames`) with rich XML game rows (`games`)
+ * so game-level records (W-L, coach, ranks, OT) stay authoritative while XML box-score
+ * fields (firstPoints, linescore, shooting, rebounds, turnovers, etc.) populate all splits.
+ */
+function mergeAllTimeWithXml(xmlGames = [], allTimeGames = null) {
+  if (!Array.isArray(allTimeGames) || allTimeGames.length === 0) {
+    return Array.isArray(xmlGames) ? xmlGames : [];
+  }
+
+  const byDateOpp = new Map();
+  const byDateScore = new Map();
+
+  for (const xg of xmlGames || []) {
+    const d = String(xg.isoDate || '').slice(0, 10);
+    if (!d) continue;
+    byDateOpp.set(`${d}|${normName(xg.opponent)}`, xg);
+    if (xg.targetScore != null && xg.oppScore != null) {
+      byDateScore.set(`${d}|${xg.targetScore}-${xg.oppScore}`, xg);
+    }
+  }
+
+  const matchedXmlIds = new Set();
+
+  const merged = allTimeGames.map((ag) => {
+    const d = String(ag.isoDate || '').slice(0, 10);
+    const xg =
+      byDateOpp.get(`${d}|${normName(ag.opponent)}`) ||
+      (ag.targetScore != null && ag.oppScore != null
+        ? byDateScore.get(`${d}|${ag.targetScore}-${ag.oppScore}`)
+        : null);
+
+    if (!xg) return ag;
+    matchedXmlIds.add(xg.gameId);
+
+    return {
+      ...xg,
+      // Keep authoritative historical metadata from alltime_results
+      coach: ag.coach || xg.coach || '',
+      season: ag.season || xg.season || '',
+      isConference: ag.isConference ?? xg.isConference,
+      locationType: ag.locationType || xg.locationType || '',
+      targetRank: ag.targetRank ?? xg.targetRank ?? null,
+      opponentRank: ag.opponentRank ?? xg.opponentRank ?? null,
+      otCount: ag.otCount || xg.otCount || 0,
+      targetScore: ag.targetScore ?? xg.targetScore,
+      oppScore: ag.oppScore ?? xg.oppScore,
+      result: ag.result || xg.result,
+      // Preserve rich XML fields explicitly
+      firstPoints: xg.firstPoints || ag.firstPoints || '',
+      targetLinescore: xg.targetLinescore || ag.targetLinescore,
+      oppLinescore: xg.oppLinescore || ag.oppLinescore,
+      targetTotals: xg.targetTotals || ag.targetTotals,
+      oppTotals: xg.oppTotals || ag.oppTotals,
+      count10Pts: xg.count10Pts ?? ag.count10Pts ?? 0,
+      count20Pts: xg.count20Pts ?? ag.count20Pts ?? 0,
+      count10Reb: xg.count10Reb ?? ag.count10Reb ?? 0,
+      isDoubleheader: xg.isDoubleheader ?? ag.isDoubleheader ?? false,
+      isNight: xg.isNight ?? ag.isNight ?? false,
+      startTime: ag.startTime || xg.startTime || '',
+    };
+  });
+
+  // Include any brand-new XML games not yet imported into alltime_results
+  for (const xg of xmlGames || []) {
+    if (!matchedXmlIds.has(xg.gameId)) {
+      merged.push(xg);
+    }
+  }
+
+  return merged;
+}
+
 /**
  * Helper to build a 3-column Record When Matrix (Season | Coach | All-Time)
  * without duplicating situational rules from reportsEngine.js.
@@ -23,8 +103,7 @@ export function buildRecordWhenThreeCol(
   selectedCoach = 'Nate Davis',
   allTimeGames = null
 ) {
-  const allSource =
-    Array.isArray(allTimeGames) && allTimeGames.length > 0 ? allTimeGames : games;
+  const allSource = mergeAllTimeWithXml(games, allTimeGames);
 
   const hasCoachTags = allSource.some((g) => String(g.coach || '').trim().length > 0);
   const coachSource = hasCoachTags
