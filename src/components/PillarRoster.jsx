@@ -118,9 +118,94 @@ function getGameResultBadge(g) {
   };
 }
 
+function normOppKey(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/^#\d+\s+/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function isValidCoachName(name) {
+  const c = String(name || '').trim();
+  if (!c) return false;
+  const low = c.toLowerCase();
+  return low !== '#n/a' && low !== 'n/a' && low !== 'no coach' && low !== '-';
+}
+
+function isQuartersSeason(seasonId) {
+  const m = String(seasonId || '').match(/^(\d{4})/);
+  if (!m) return true;
+  return Number(m[1]) >= 2015;
+}
+
+const POST_ROUND_MAP = {
+  '1': '1st Rd',
+  '2': '2nd Rd',
+  '3': 'Sweet 16',
+  'QF': 'QF',
+  'SF': 'SF',
+  'F': 'Final',
+  'RR': 'RR',
+  'TB': 'TB',
+};
+
+function parsePostseasonBadge(code) {
+  const raw = String(code || '').trim().toUpperCase();
+  if (!raw) return null;
+  const [tourney, round] = raw.split('-');
+  const roundLabel = POST_ROUND_MAP[round] || round || '';
+  const label = roundLabel ? `${tourney} • ${roundLabel}` : tourney;
+  let className = 'bg-rose-100 text-rose-900 border border-rose-200';
+  if (tourney === 'NCAA') {
+    className = 'bg-indigo-100 text-indigo-900 border border-indigo-200';
+  } else if (tourney === 'CCC') {
+    className = 'bg-amber-100 text-amber-900 border border-amber-200';
+  } else if (tourney === 'MACC') {
+    className = 'bg-purple-100 text-purple-900 border border-purple-200';
+  }
+  return { label, className, raw };
+}
+
+function getGameStatsCoverage(game, pgCountByGameId) {
+  if (!game || game.isAllTimeOnly || (!game.targetTotals && !game.oppTotals)) {
+    return {
+      key: 'none',
+      label: 'No Stats',
+      tooltip: 'Historical result only — XML box score not imported yet',
+      className: 'bg-slate-100 text-slate-600 border-slate-300',
+    };
+  }
+  const missing = [];
+  if (!game.targetLinescore || !(game.targetLinescore.quarters?.length || game.targetLinescore.halves?.length)) {
+    missing.push('linescore');
+  }
+  if (!game.firstPoints) {
+    missing.push('first points');
+  }
+  const pgCount = pgCountByGameId[game.gameId] || 0;
+  if (pgCount === 0) {
+    missing.push('player rows');
+  }
+  if (missing.length > 0) {
+    return {
+      key: 'partial',
+      label: 'Partial',
+      tooltip: `XML loaded, missing: ${missing.join(', ')}`,
+      className: 'bg-amber-100 text-amber-900 border-amber-300',
+    };
+  }
+  return {
+    key: 'xml',
+    label: 'XML',
+    tooltip: `Full XML box score (${pgCount} player rows)`,
+    className: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+  };
+}
+
 export default function PillarRoster({
   roster = [],
   games = [],
+  allTimeGames = [],
   playerGames = [],
   seasons = ['2026-27'],
   seasonRules = [],
@@ -175,6 +260,7 @@ export default function PillarRoster({
   const [isTournament, setIsTournament] = useState(false);
   const [tournamentName, setTournamentName] = useState('');
   const [bulkScheduleLines, setBulkScheduleLines] = useState('');
+  const [statsFilter, setStatsFilter] = useState('all'); // 'all' | 'xml' | 'partial' | 'none'
 
   // Season ruleset form state
   const [newSeasonId, setNewSeasonId] = useState('');
@@ -218,11 +304,145 @@ export default function PillarRoster({
     });
   }, [seasonRoster, rosterSearch]);
 
+  const pgCountByGameId = useMemo(() => {
+    const map = {};
+    for (const pg of playerGames) {
+      if (pg.gameId) map[pg.gameId] = (map[pg.gameId] || 0) + 1;
+    }
+    return map;
+  }, [playerGames]);
+
   const seasonGames = useMemo(() => {
-    return games
-      .filter((g) => !g.season || g.season === currentSeason)
-      .sort((a, b) => (a.isoDate || '').localeCompare(b.isoDate || ''));
-  }, [games, currentSeason]);
+    const xmlSeason = games.filter((g) => !g.season || g.season === currentSeason);
+    const histSeason = (allTimeGames || []).filter((ag) => ag.season === currentSeason);
+
+    if (histSeason.length === 0) {
+      return [...xmlSeason].sort((a, b) => (a.isoDate || '').localeCompare(b.isoDate || ''));
+    }
+
+    const byDateOpp = new Map();
+    const byDateScore = new Map();
+    for (const xg of xmlSeason) {
+      const d = String(xg.isoDate || '').slice(0, 10);
+      if (!d) continue;
+      byDateOpp.set(`${d}|${normOppKey(xg.opponent)}`, xg);
+      if (xg.targetScore != null && xg.oppScore != null) {
+        byDateScore.set(`${d}|${xg.targetScore}-${xg.oppScore}`, xg);
+      }
+    }
+
+    const matchedIds = new Set();
+    const merged = histSeason.map((ag) => {
+      const d = String(ag.isoDate || '').slice(0, 10);
+      const xg =
+        byDateOpp.get(`${d}|${normOppKey(ag.opponent)}`) ||
+        (ag.targetScore != null && ag.oppScore != null
+          ? byDateScore.get(`${d}|${ag.targetScore}-${ag.oppScore}`)
+          : null);
+      if (xg) {
+        matchedIds.add(xg.gameId);
+        return {
+          ...xg,
+          postseason: xg.postseason || ag.postseason || '',
+          isPostseason: Boolean(xg.isPostseason || ag.postseason),
+          coach: ag.coach || xg.coach || '',
+          targetRank: ag.targetRank ?? xg.targetRank ?? null,
+          opponentRank: ag.opponentRank ?? xg.opponentRank ?? null,
+          isAllTimeOnly: false,
+        };
+      }
+      return {
+        ...ag,
+        gameId: ag.id,
+        locationType:
+          ag.locationType === 'H'
+            ? 'Home'
+            : ag.locationType === 'A'
+            ? 'Away'
+            : ag.locationType === 'N'
+            ? 'Neutral'
+            : ag.locationType || '',
+        isPostseason: Boolean(ag.postseason),
+        isAllTimeOnly: true,
+      };
+    });
+
+    for (const xg of xmlSeason) {
+      if (!matchedIds.has(xg.gameId)) {
+        merged.push({ ...xg, isAllTimeOnly: false });
+      }
+    }
+
+    return merged.sort((a, b) => (a.isoDate || '').localeCompare(b.isoDate || ''));
+  }, [games, allTimeGames, currentSeason]);
+
+  const seasonCoverage = useMemo(() => {
+    const counts = { xml: 0, partial: 0, none: 0 };
+    for (const g of seasonGames) {
+      const st = getGameStatsCoverage(g, pgCountByGameId);
+      counts[st.key] = (counts[st.key] || 0) + 1;
+    }
+    return counts;
+  }, [seasonGames, pgCountByGameId]);
+
+  const visibleSeasonGames = useMemo(() => {
+    if (statsFilter === 'all') return seasonGames;
+    return seasonGames.filter((g) => getGameStatsCoverage(g, pgCountByGameId).key === statsFilter);
+  }, [seasonGames, pgCountByGameId, statsFilter]);
+
+  const mergedSeasonRules = useMemo(() => {
+    const ruleMap = new Map(seasonRules.map((r) => [r.seasonId, r]));
+    const histStatsBySeason = new Map();
+
+    for (const ag of allTimeGames || []) {
+      const sid = String(ag.season || '').trim();
+      if (!sid) continue;
+      if (!histStatsBySeason.has(sid)) {
+        histStatsBySeason.set(sid, { total: 0, coaches: new Map(), xmlCount: 0 });
+      }
+      const bucket = histStatsBySeason.get(sid);
+      bucket.total += 1;
+      if (isValidCoachName(ag.coach)) {
+        const c = String(ag.coach).trim();
+        bucket.coaches.set(c, (bucket.coaches.get(c) || 0) + 1);
+      }
+    }
+
+    for (const xg of games) {
+      const sid = String(xg.season || '').trim();
+      if (!sid) continue;
+      if (!histStatsBySeason.has(sid)) {
+        histStatsBySeason.set(sid, { total: 0, coaches: new Map(), xmlCount: 0 });
+      }
+      histStatsBySeason.get(sid).xmlCount += 1;
+    }
+
+    const allIds = new Set([...ruleMap.keys(), ...histStatsBySeason.keys()]);
+    return Array.from(allIds)
+      .sort((a, b) => b.localeCompare(a))
+      .map((sid) => {
+        const existing = ruleMap.get(sid);
+        const bucket = histStatsBySeason.get(sid);
+        let topCoach = existing?.coach || '';
+        if (!topCoach && bucket?.coaches?.size > 0) {
+          topCoach = Array.from(bucket.coaches.entries()).sort((a, b) => b[1] - a[1])[0][0];
+        }
+        const qFmt = isQuartersSeason(sid) ? 'quarters' : 'halves';
+        const format = existing?.format || qFmt;
+        return {
+          seasonId: sid,
+          label: existing?.label || sid,
+          format,
+          periodsLabel:
+            existing?.periodsLabel ||
+            (format === 'halves' ? '2 x 20 min Halves' : '4 x 10 min Quarters'),
+          coach: topCoach,
+          xmlCount: bucket?.xmlCount || 0,
+          totalGames: Math.max(bucket?.total || 0, bucket?.xmlCount || 0),
+          isAuto: !existing,
+        };
+      });
+  }, [seasonRules, allTimeGames, games]);
 
   const gpByPlayerKey = useMemo(() => {
     const map = {};
@@ -347,6 +567,8 @@ export default function PillarRoster({
         return;
       }
 
+      // Support either: No | Name | Class | Pos | Ht | Hometown | High School | Major | Pron
+      // or: Name | Class | Pos | Ht | Hometown | High School | Major | Pron
       const startsWithNo = /^\d{1,2}$/.test(col0);
       const pNo = startsWithNo ? col0 : '';
       const pName = startsWithNo ? col1 : col0;
@@ -521,8 +743,7 @@ export default function PillarRoster({
           : 'Home';
       const isConf = ['y', 'yes', 'true', '1', 'cc', 'conf'].includes(ccFlag);
       const isPost = ['y', 'yes', 'true', '1', 'post'].includes(postFlag);
-      const isTourney =
-        Boolean(tourneyCol) && !['n', 'no', 'false', '0'].includes(tourneyCol.toLowerCase());
+      const isTourney = Boolean(tourneyCol) && !['n', 'no', 'false', '0'].includes(tourneyCol.toLowerCase());
 
       batch.push({
         gameId: `sched_${currentSeason}_${isoDate || idx}_${slugifyId('opp', rawOpp)}`,
@@ -567,7 +788,7 @@ export default function PillarRoster({
           {[
             { id: 'roster', label: `Season Roster (${seasonRoster.length})`, icon: Users },
             { id: 'schedule', label: `Schedule & Games (${seasonGames.length})`, icon: Calendar },
-            { id: 'seasons', label: `Seasons & Rulesets (${seasonRules.length})`, icon: Flag },
+            { id: 'seasons', label: `Seasons & Rulesets (${mergedSeasonRules.length})`, icon: Flag },
           ].map((sub) => {
             const Icon = sub.icon;
             return (
@@ -656,8 +877,8 @@ export default function PillarRoster({
                   Paste rows from Excel/Sheets (leading jersey # optional):
                 </p>
                 <div className="bg-slate-900 text-[#22d3ee] rounded-md px-2.5 py-2 text-[11px] font-mono overflow-x-auto whitespace-nowrap">
-                  # → Name → Class → Pos → Ht → Hometown → HS →
-                  Major → Pron
+                  # &rarr; Name &rarr; Class &rarr; Pos &rarr; Ht &rarr; Hometown &rarr; HS &rarr;
+                  Major &rarr; Pron
                 </div>
                 <textarea
                   rows={4}
@@ -671,7 +892,7 @@ export default function PillarRoster({
                   onClick={handleBulkRosterImport}
                   className="w-full bg-[#083344] hover:bg-[#0e4f68] text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
                 >
-                  Import & Link Rows to {currentSeason}
+                  Import &amp; Link Rows to {currentSeason}
                 </button>
               </div>
 
@@ -830,7 +1051,7 @@ export default function PillarRoster({
                     {currentSeason} Roster ({filteredRoster.length})
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Click any row to edit • Career Players in DB: {roster.length}
+                    Click any row to edit &bull; Career Players in DB: {roster.length}
                   </p>
                 </div>
 
@@ -979,7 +1200,7 @@ export default function PillarRoster({
                 Paste rows from Excel/Sheets (optional tournament name flags an in-season tourney):
               </p>
               <div className="bg-slate-900 text-[#22d3ee] rounded-md px-2.5 py-2 text-[11px] font-mono overflow-x-auto whitespace-nowrap">
-                Date → Opponent → Site → Venue → CC → Post → Tournament
+                Date &rarr; Opponent &rarr; Site &rarr; Venue &rarr; CC &rarr; Post &rarr; Tournament
               </div>
               <textarea
                 rows={4}
@@ -1120,13 +1341,40 @@ export default function PillarRoster({
 
           {/* Schedule & Results Table */}
           <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
-                {currentSeason} Schedule & Results ({seasonGames.length} Games)
-              </h2>
-              <p className="text-xs text-slate-500">
-                Click any row to tag CC, Postseason, or In-Season Tournament
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className="text-sm font-bold uppercase tracking-wider text-[#083344]">
+                  {currentSeason} Schedule &amp; Results ({seasonGames.length} Games)
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  <span className="font-semibold text-emerald-700">{seasonCoverage.xml} XML</span>
+                  {' • '}
+                  <span className="font-semibold text-amber-700">{seasonCoverage.partial} Partial</span>
+                  {' • '}
+                  <span className="font-semibold text-slate-600">{seasonCoverage.none} No Stats</span>
+                </p>
+              </div>
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                {[
+                  { id: 'all', label: `All (${seasonGames.length})` },
+                  { id: 'xml', label: `XML (${seasonCoverage.xml})` },
+                  { id: 'partial', label: `Partial (${seasonCoverage.partial})` },
+                  { id: 'none', label: `No Stats (${seasonCoverage.none})` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatsFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      statsFilter === opt.id
+                        ? 'bg-[#083344] text-[#22d3ee] shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -1141,15 +1389,17 @@ export default function PillarRoster({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {seasonGames.length === 0 ? (
+                  {visibleSeasonGames.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-6 text-center text-slate-500">
-                        No games scheduled or imported for {currentSeason} yet.
+                        No games match this filter for {currentSeason}.
                       </td>
                     </tr>
                   ) : (
-                    seasonGames.map((g) => {
+                    visibleSeasonGames.map((g) => {
                       const badge = getGameResultBadge(g);
+                      const coverage = getGameStatsCoverage(g, pgCountByGameId);
+                      const postBadge = parsePostseasonBadge(g.postseason);
                       const isTourney =
                         Boolean(g.isTournament) ||
                         /tournament|classic|invitational|tip-off|holiday/i.test(
@@ -1181,11 +1431,21 @@ export default function PillarRoster({
                                   CC
                                 </span>
                               )}
-                              {g.isPostseason && (
+                              {postBadge ? (
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${postBadge.className}`}>
+                                  {postBadge.label}
+                                </span>
+                              ) : g.isPostseason ? (
                                 <span className="text-[10px] font-bold bg-rose-100 text-rose-900 px-1.5 py-0.5 rounded">
                                   POST
                                 </span>
-                              )}
+                              ) : null}
+                              <span
+                                title={coverage.tooltip}
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${coverage.className}`}
+                              >
+                                {coverage.label}
+                              </span>
                               {isTourney && (
                                 <span className="text-[10px] font-bold bg-cyan-100 text-[#083344] px-1.5 py-0.5 rounded">
                                   TOURNEY
@@ -1216,17 +1476,23 @@ export default function PillarRoster({
                             className="py-2.5 px-2 text-right"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (editingGameId === g.gameId) resetGameForm();
-                                onDeleteGame(g.gameId);
-                              }}
-                              className="inline-flex items-center text-rose-700 hover:text-rose-900 px-2 py-1 rounded hover:bg-rose-50 cursor-pointer"
-                              title="Delete game"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            {!g.isAllTimeOnly ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingGameId === g.gameId) resetGameForm();
+                                  onDeleteGame(g.gameId);
+                                }}
+                                className="inline-flex items-center text-rose-700 hover:text-rose-900 px-2 py-1 rounded hover:bg-rose-50 cursor-pointer"
+                                title="Delete XML game"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 px-1" title="Stored in shared alltime_results">
+                                All-Time
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1303,11 +1569,20 @@ export default function PillarRoster({
                   <th className="py-2 px-3 text-center">Format</th>
                   <th className="py-2 px-3 text-left">Periods</th>
                   <th className="py-2 px-3 text-left">Head Coach</th>
+                  <th className="py-2 px-3 text-right">XML Stats</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {seasonRules.map((s) => (
-                  <tr key={s.seasonId}>
+                {mergedSeasonRules.map((s) => (
+                  <tr
+                    key={s.seasonId}
+                    onClick={() => {
+                      setNewSeasonId(s.seasonId);
+                      setGameFormat(s.format);
+                      setSeasonCoach(s.coach || 'Nate Davis');
+                    }}
+                    className="hover:bg-cyan-50/40 cursor-pointer"
+                  >
                     <td className="py-2.5 px-3 font-bold text-slate-900">{s.label}</td>
                     <td className="py-2.5 px-3 text-center">
                       <span
@@ -1321,7 +1596,19 @@ export default function PillarRoster({
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-xs text-slate-600">{s.periodsLabel}</td>
-                    <td className="py-2.5 px-3 text-xs text-slate-700">{s.coach || '—'}</td>
+                    <td className="py-2.5 px-3 text-xs text-slate-700">
+                      {s.coach || '—'}
+                      {s.isAuto && (
+                        <span className="ml-1.5 text-[9px] uppercase font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
+                          Auto
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-xs font-semibold tabular-nums">
+                      <span className={s.xmlCount > 0 ? 'text-emerald-700' : 'text-slate-400'}>
+                        {s.xmlCount}/{s.totalGames} XML
+                      </span>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1383,7 +1670,7 @@ export default function PillarRoster({
                   checked={carryOverBumpClass}
                   onChange={(e) => setCarryOverBumpClass(e.target.checked)}
                 />
-                Advance Class Year (Fr. → So., etc.)
+                Advance Class Year (Fr. &rarr; So., etc.)
               </label>
             </div>
 
@@ -1420,7 +1707,7 @@ export default function PillarRoster({
                         </strong>
                       </span>
                       <span className="text-slate-500">
-                        {p.position || '—'} • {p.year || '—'}
+                        {p.position || '—'} &bull; {p.year || '—'}
                         {carryOverBumpClass && p.year ? ` → ${nextClassYear(p.year)}` : ''}
                       </span>
                     </label>
@@ -1498,7 +1785,7 @@ export default function PillarRoster({
               </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Merge & Remove Duplicate
+                  Merge &amp; Remove Duplicate
                 </label>
                 <select
                   value={mergeDuplicateId}
