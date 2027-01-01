@@ -95,9 +95,12 @@ export default function App() {
     for (const g of games) {
       if (g.season) set.add(g.season);
     }
+    for (const ag of allTimeGames) {
+      if (ag.season) set.add(ag.season);
+    }
     const sorted = Array.from(set).sort((a, b) => b.localeCompare(a));
     return [...sorted, 'ALL'];
-  }, [games, seasonRules, settings.currentSeason]);
+  }, [games, allTimeGames, seasonRules, settings.currentSeason]);
 
   function handleSelectPlayer(playerKey) {
     setSelectedPlayerKey(playerKey);
@@ -337,6 +340,7 @@ export default function App() {
           <PillarRoster
             roster={roster}
             games={games}
+            allTimeGames={allTimeGames}
             playerGames={playerGames}
             seasons={seasons}
             seasonRules={seasonRules}
